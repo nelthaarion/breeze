@@ -37,6 +37,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os/exec"
 	"strings"
 	"time"
@@ -180,18 +181,11 @@ func (d *dockerClient) buildImage(ctx context.Context, dir, tag string, buildArg
 	return d.exec(buildCtx, args...)
 }
 
-// dockerHostAlias is the hostname a container uses to reach the host.
-//
-// Docker Desktop resolves it natively; on Linux it does not exist, so runContainer maps
-// it to host-gateway explicitly. One name, both platforms.
-//
-// A provisioned fleet depends on this. Each service's tracer exports to the aggregator
-// through a published *host* port, and inside a container 127.0.0.1 is that container —
-// so a tracer aimed at the host loopback writes into its own closed port. Export is
-// asynchronous and best-effort, so nothing errors: the fleet works and records nothing.
+// dockerHostAlias gives a provisioned service the conventional address of the Docker
+// host. It remains available to applications that need to call host-side services;
+// Fleet writes do not use it because their published listener is bound to 127.0.0.1.
 const dockerHostAlias = "host.docker.internal"
 
-// runOptions describes one container to start.
 type runOptions struct {
 	Name  string
 	Image string
@@ -222,15 +216,9 @@ func (d *dockerClient) runContainer(ctx context.Context, opts runOptions) (strin
 		// network merely because someone provisioned it.
 		args = append(args, "-p", fmt.Sprintf("127.0.0.1:%d:%d", host, container))
 	}
-	// The host as seen from inside the container.
-	//
-	// Native on Docker Desktop and absent on Linux, where this maps it to the default
-	// gateway — so one address works everywhere. A fleet needs it: every service's
-	// tracer reaches the aggregator through a published host port, and 127.0.0.1 inside
-	// a container is that container, not the host.
-	//
-	// Harmless when the daemon already provides the name; Docker accepts the explicit
-	// mapping and the container ends up with one entry either way.
+	// Preserve host.docker.internal for provisioned applications that need to reach
+	// a host-side dependency. Fleet uses the hosting container's bridge IP instead:
+	// the host-published aggregator port is loopback-only.
 	args = append(args, "--add-host", dockerHostAlias+":host-gateway")
 	args = append(args, opts.Image)
 
@@ -282,6 +270,29 @@ func (d *dockerClient) inspectState(ctx context.Context, id string) (containerSt
 		return containerState{}, fmt.Errorf("docker inspect returned an unreadable state for %s: %w", id, err)
 	}
 	return state, nil
+}
+
+// containerBridgeIPv4 returns the container IPv4 address on Docker's default bridge.
+// Provisioned containers are started without --network, so all peers share this
+// bridge. They use the address to reach the aggregator directly rather than routing
+// through a host-published port, which is bound to 127.0.0.1 and is not reachable
+// through the host's bridge-gateway address on Linux.
+func (d *dockerClient) containerBridgeIPv4(ctx context.Context, id string) (string, error) {
+	inspectCtx, cancel := context.WithTimeout(ctx, dockerQuickTimeout)
+	defer cancel()
+
+	const format = `{{with index .NetworkSettings.Networks "bridge"}}{{.IPAddress}}{{end}}`
+	out, err := d.exec(inspectCtx, "inspect", "--format", format, id)
+	if err != nil {
+		return "", fmt.Errorf("inspecting network address for container %s: %w", id, err)
+	}
+	for _, candidate := range strings.Fields(out) {
+		ip := net.ParseIP(candidate)
+		if ip != nil && ip.To4() != nil {
+			return ip.String(), nil
+		}
+	}
+	return "", fmt.Errorf("docker inspect returned no IPv4 network address for container %s", id)
 }
 
 // removeContainer stops and removes a container.

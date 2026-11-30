@@ -2,28 +2,28 @@ package mcp
 
 // provision_image.go — the container image a provisioned service runs.
 //
-// # What is in the image, and why two processes
+// # What is in the image, and why one workspace
 //
-// A provisioned service is two things at once: the Breeze application, and its own
-// breeze-mcp control instance. They are one container rather than two because they
-// share one workspace — the control instance's whole purpose is to generate, modify
-// and verify the code the application is running, and a control plane looking at a
-// different copy of the project than the one being served would be worse than
-// useless.
+// A provisioned service always contains the Breeze application and its own breeze-mcp
+// control instance. A fleet host also runs the optional Fleet Aggregator in that same
+// container. The application and control instance share one workspace — the control
+// instance's whole purpose is to generate, modify and verify the code the application
+// is running, and a control plane looking at a different copy of the project than the
+// one being served would be worse than useless.
 //
-// So the image has one entrypoint that starts both: breeze-mcp in the background on
-// the container's control port, the application in the foreground on its app port.
-// The application is the foreground process on purpose — when it exits the container
-// exits, and `docker ps` then reports what an operator means by "is the service
-// running". A container that stayed up because its control plane was alive while the
-// application had crashed would report healthy and serve nothing.
+// One entrypoint starts breeze-mcp in the background on the control port, starts the
+// aggregator in the background only when this service hosts it, and runs the app in
+// the foreground. The application is foreground on purpose — when it exits the
+// container exits, and `docker ps` then reports what an operator means by "is the
+// service running". A container whose control plane stayed alive after the app
+// crashed would report healthy and serve nothing.
 //
 // # Where breeze itself comes from
 //
-// A provisioned container needs the Breeze module twice: the generated application
-// imports it, and the control instance *is* it. Both used to be resolved from the
-// module proxy — `go install .../cmd/breeze-mcp@<pin>` for the binary, and the
-// generated go.mod's own require for the library.
+// A provisioned container needs the Breeze module for the generated application, the
+// control instance, and the optional Fleet Aggregator. In proxy mode, the two runtime
+// binaries are installed from the same module version, and the generated go.mod resolves
+// the library from that version too.
 //
 // That is correct for a released orchestrator and broken for a development one. The
 // working tree is routinely ahead of the newest tag: a package added since the last
@@ -32,14 +32,14 @@ package mcp
 // cannot provision a container running the code it was built from.
 //
 // So when the module's source is on disk, it is copied into the build context and the
-// generated go.mod is pointed at it with a `replace`. Both the application and the
-// control binary are then compiled from exactly the tree that provisioned them, and
-// neither needs the proxy at all.
+// generated go.mod is pointed at it with a `replace`. The application, control binary,
+// and Fleet Aggregator are then compiled from exactly the tree that provisioned them,
+// and none needs the proxy at all.
 //
 // Compiling inside the image rather than copying a host-built binary in is what keeps
 // this portable: the orchestrator may well run on Windows or arm64 while the image is
 // linux/amd64, and a copied executable would produce a container whose control plane
-// cannot exec. The build stage settles the target platform once, for both binaries.
+// cannot exec. The build stage settles the target platform once, for all binaries.
 //
 // Without local source — a released binary installed with `go install` — it falls back
 // to the proxy and the version pin, which is the right behaviour there: a tagged
@@ -139,8 +139,8 @@ const containerWorkspaceDir = "/workspace"
 // necessarily running the same tool set.
 //
 // vendored says whether the build context carries Breeze's own source under
-// breeze-src/. When it does, both binaries are compiled from it and the proxy is not
-// consulted; see the file comment for why that is the default whenever source exists.
+// breeze-src/. When it does, all three binaries are compiled from it and the proxy is
+// not consulted; see the file comment for why that is the default whenever source exists.
 func provisionDockerfile(mcpVersion string, vendored bool) string {
 	if vendored {
 		return provisionDockerfileFromSource()
@@ -148,7 +148,8 @@ func provisionDockerfile(mcpVersion string, vendored bool) string {
 	return provisionDockerfileFromProxy(mcpVersion)
 }
 
-// provisionDockerfileFromSource builds both binaries from the copied-in module.
+// provisionDockerfileFromSource builds the application, control plane, and Fleet Aggregator
+// from the copied-in module.
 //
 // The `replace` is written by rewriteGoModForVendoredBreeze before the build, so the
 // application's own import of Breeze resolves to breeze-src/ too — one source of truth
@@ -159,8 +160,8 @@ func provisionDockerfile(mcpVersion string, vendored bool) string {
 // dependencies, and the generated go.sum has no entries for those.
 func provisionDockerfileFromSource() string {
 	return fmt.Sprintf(`# syntax=docker/dockerfile:1
-# Generated by breeze-mcp provision_service. Two processes, one workspace: the
-# Breeze application in the foreground, its breeze-mcp control instance behind it.
+# Generated by breeze-mcp provision_service. The app and control plane share a
+# workspace; the Fleet Aggregator is available when this service hosts one.
 #
 # Breeze is compiled from source copied into this context under breeze-src/, not
 # fetched from the module proxy. The orchestrator that produced this file was running
@@ -230,7 +231,8 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 }
 
 // provisionDockerfileFromProxy is the released-orchestrator path: no local source, so
-// Breeze comes from the module proxy at a pinned version.
+// both the control plane and Fleet Aggregator are installed from the module proxy at
+// the orchestrator's pinned version.
 func provisionDockerfileFromProxy(mcpVersion string) string {
 	pin := strings.TrimSpace(mcpVersion)
 	note := "# Pinned to the orchestrator's own version, so this instance serves the same tools."
@@ -242,8 +244,8 @@ func provisionDockerfileFromProxy(mcpVersion string) string {
 	}
 
 	return fmt.Sprintf(`# syntax=docker/dockerfile:1
-# Generated by breeze-mcp provision_service. Two processes, one workspace: the
-# Breeze application in the foreground, its breeze-mcp control instance behind it.
+# Generated by breeze-mcp provision_service. The app and control plane share a
+# workspace; the Fleet Aggregator is available when this service hosts one.
 
 FROM %s AS build
 
@@ -255,6 +257,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/app .
 
 %s
 RUN CGO_ENABLED=0 GOBIN=/out go install %s/cmd/breeze-mcp@%s
+RUN CGO_ENABLED=0 GOBIN=/out go install %s/cmd/fleet-aggregator@%s
 
 FROM alpine:3.22
 
@@ -267,6 +270,7 @@ WORKDIR /workspace
 COPY --from=build /src /workspace
 COPY --from=build /out/app /usr/local/bin/app
 COPY --from=build /out/breeze-mcp /usr/local/bin/breeze-mcp
+COPY --from=build /out/fleet-aggregator /usr/local/bin/fleet-aggregator
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
@@ -282,7 +286,7 @@ HEALTHCHECK --interval=5s --timeout=3s --start-period=10s --retries=5 \
     CMD wget -qO- http://127.0.0.1:%d/ >/dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-`, buildImageTag(), note, breezeModulePath, pin, containerControlPort, containerAppPort, containerAppPort)
+`, buildImageTag(), note, breezeModulePath, pin, breezeModulePath, pin, containerControlPort, containerAppPort, containerAppPort)
 }
 
 // provisionEntrypoint renders the entrypoint script.

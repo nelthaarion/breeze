@@ -67,6 +67,9 @@ func (f *fakeDocker) client() *dockerClient {
 				f.nextID++
 				return fmt.Sprintf("c0ntainer%04d", f.nextID), nil
 			case "inspect":
+				if len(args) > 2 && strings.Contains(args[2], ".NetworkSettings.Networks") {
+					return "172.19.0.2\n", nil
+				}
 				return fmt.Sprintf(`{"running":%t,"status":%q,"health":%q}`,
 					f.running, map[bool]string{true: "running", false: "exited"}[f.running], f.health), nil
 			default:
@@ -696,43 +699,41 @@ func TestProvisionFleetDistinguishesAllThreeAddressKinds(t *testing.T) {
 		}
 	}
 
-	// Every service's tracer points at the aggregator's port, never at any service's
-	// app port. This is what makes traces from two services join up.
-	//
-	// The *host* in that URL is deliberately not the one the report carries. The report
-	// names the aggregator as the caller reaches it (127.0.0.1); a tracer runs inside a
-	// container, where 127.0.0.1 is that container and the host is reached by alias. Both
-	// name the same listener, and asserting they are string-equal would be asserting a
-	// bug — spans exported to the container's own loopback are dropped silently, since
-	// export is asynchronous and best-effort.
-	wantSuffix := fmt.Sprintf(":%d/fleet", agg.AggregatorPort)
+	// Every service writes to the aggregator's container port, never to a published
+	// host port. The host service uses its own loopback; peers use the host container's
+	// private bridge IP. The public host port is loopback-only and cannot be reached
+	// through host-gateway from another Linux container.
+	wantSuffix := fmt.Sprintf(":%d/fleet", containerAggregatorPort)
 	for _, args := range fake.argvAll("run") {
-		var writeURL string
+		var name, writeURL string
 		for i, arg := range args {
-			if arg == "-e" && i+1 < len(args) && strings.HasPrefix(args[i+1], "FLEET_WRITE_URL=") {
-				writeURL = strings.TrimPrefix(args[i+1], "FLEET_WRITE_URL=")
+			if i+1 >= len(args) {
+				continue
+			}
+			switch arg {
+			case "--name":
+				name = args[i+1]
+			case "-e":
+				if strings.HasPrefix(args[i+1], "FLEET_WRITE_URL=") {
+					writeURL = strings.TrimPrefix(args[i+1], "FLEET_WRITE_URL=")
+				}
 			}
 		}
 		if !strings.HasSuffix(writeURL, wantSuffix) {
-			t.Errorf("a service was started with FLEET_WRITE_URL=%q, which does not name the "+
-				"aggregator's port (%s)", writeURL, wantSuffix)
+			t.Errorf("%s started with FLEET_WRITE_URL=%q, want aggregator container port suffix %q", name, writeURL, wantSuffix)
 		}
-		// And it is reachable from inside a container, which the host-side address is
-		// not.
-		if !strings.Contains(writeURL, dockerHostAlias) {
-			t.Errorf("FLEET_WRITE_URL=%q is not reachable from inside a container; it needs %s",
-				writeURL, dockerHostAlias)
+		wantHost := "http://172.19.0.2"
+		if name == "breeze-gateway" {
+			wantHost = "http://127.0.0.1"
+		}
+		if !strings.HasPrefix(writeURL, wantHost+":") {
+			t.Errorf("%s started with FLEET_WRITE_URL=%q, want host prefix %q", name, writeURL, wantHost)
+		}
+		if !strings.Contains(strings.Join(args, " "), "--add-host host.docker.internal:host-gateway") {
+			t.Errorf("%s lost the existing host.docker.internal alias for application-to-host access", name)
 		}
 	}
 
-	// The alias has to resolve, which on Linux it does not unless docker run maps it.
-	for _, args := range fake.argvAll("run") {
-		joined := strings.Join(args, " ")
-		if !strings.Contains(joined, "--add-host "+dockerHostAlias+":host-gateway") {
-			t.Errorf("a container was started without mapping %s, so its tracer cannot "+
-				"resolve the aggregator on Linux", dockerHostAlias)
-		}
-	}
 }
 
 // TestProvisionFleetPublishesTheAggregatorPortOnlyOnItsHost checks the port mapping
@@ -754,8 +755,16 @@ func TestProvisionFleetPublishesTheAggregatorPortOnlyOnItsHost(t *testing.T) {
 		t.Fatalf("provision_fleet failed: %s", result.Content[0].Text)
 	}
 
+	runs := fake.argvAll("run")
+	if len(runs) != 2 {
+		t.Fatalf("started %d containers, want 2", len(runs))
+	}
+	if len(runs[0]) < 4 || runs[0][2] != "--name" || runs[0][3] != "breeze-orders" {
+		t.Fatalf("aggregator host was not started first: first docker run argv = %#v", runs[0])
+	}
+
 	published := map[string]int{}
-	for _, args := range fake.argvAll("run") {
+	for _, args := range runs {
 		var name string
 		count := 0
 		for i, arg := range args {
@@ -776,6 +785,32 @@ func TestProvisionFleetPublishesTheAggregatorPortOnlyOnItsHost(t *testing.T) {
 	}
 	if got := published["breeze-gateway"]; got != 2 {
 		t.Errorf("a non-hosting service publishes %d ports, want 2 (control, app)", got)
+	}
+
+	// The selected host was the second request, but it must still be launched first.
+	// Its tracer uses container loopback; the peer must use the host container IP.
+	for _, args := range fake.argvAll("run") {
+		var name, writeURL string
+		for i, arg := range args {
+			if i+1 >= len(args) {
+				continue
+			}
+			switch arg {
+			case "--name":
+				name = args[i+1]
+			case "-e":
+				if strings.HasPrefix(args[i+1], "FLEET_WRITE_URL=") {
+					writeURL = strings.TrimPrefix(args[i+1], "FLEET_WRITE_URL=")
+				}
+			}
+		}
+		wantHost := "http://172.19.0.2"
+		if name == "breeze-orders" {
+			wantHost = "http://127.0.0.1"
+		}
+		if !strings.HasPrefix(writeURL, wantHost+":") {
+			t.Errorf("%s started with FLEET_WRITE_URL=%q, want host prefix %q", name, writeURL, wantHost)
+		}
 	}
 }
 
@@ -884,7 +919,7 @@ func TestCallerSuppliedEnvironmentCannotOverrideTheToken(t *testing.T) {
 // a way no tool reports.
 func TestGeneratedImageFilesAreCoherent(t *testing.T) {
 	// The proxy variant: no local source, so the version pin is what matters.
-	dockerfile := provisionDockerfile("v1.7.0", false)
+	dockerfile := provisionDockerfile("v2.5.1", false)
 	entrypoint := provisionEntrypoint()
 
 	// The token is read from the environment, and the script refuses without one: a
@@ -931,8 +966,18 @@ func TestGeneratedImageFilesAreCoherent(t *testing.T) {
 			"containing a space becomes more than one argument:\n%s", entrypoint)
 	}
 
+	// The proxy image must carry both runtime binaries: the entrypoint has a Fleet
+	// Aggregator launch path even when the orchestrator was installed from a release
+	// rather than built from a local source tree.
+	if !strings.Contains(dockerfile, breezeModulePath+"/cmd/fleet-aggregator@v2.5.1") {
+		t.Error("the proxy Dockerfile does not install the Fleet Aggregator at the pinned version")
+	}
+	if !strings.Contains(dockerfile, "COPY --from=build /out/fleet-aggregator /usr/local/bin/fleet-aggregator") {
+		t.Error("the proxy Dockerfile does not copy the Fleet Aggregator into the runtime image")
+	}
+
 	// A released orchestrator pins its own version, so the two speak the same tools.
-	if !strings.Contains(dockerfile, "@v1.7.0") {
+	if !strings.Contains(dockerfile, "@v2.5.1") {
 		t.Errorf("a released orchestrator does not pin its version:\n%s", dockerfile)
 	}
 	if strings.Contains(provisionDockerfile("(devel)", false), "@(devel)") {
@@ -967,13 +1012,13 @@ func TestGeneratedImageFilesAreCoherent(t *testing.T) {
 // them, or a development orchestrator provisions containers running published code it
 // was never built from.
 func TestVendoredDockerfileBuildsEverythingFromSource(t *testing.T) {
-	dockerfile := provisionDockerfile("v1.7.0", true)
+	dockerfile := provisionDockerfile("v2.5.1", true)
 
 	// Nothing is installed from the module path: that is the whole point.
 	if strings.Contains(dockerfile, "go install") {
 		t.Errorf("the vendored Dockerfile still installs from the proxy:\n%s", dockerfile)
 	}
-	if strings.Contains(dockerfile, "@v1.7.0") || strings.Contains(dockerfile, "@latest") {
+	if strings.Contains(dockerfile, "@v2.5.1") || strings.Contains(dockerfile, "@latest") {
 		t.Error("the vendored Dockerfile pins a published version, which it does not use")
 	}
 
@@ -1027,7 +1072,7 @@ func TestBuildImageTagTracksTheToolchain(t *testing.T) {
 
 	// Both variants use it, so neither can drift onto a stale pin.
 	for _, vendored := range []bool{true, false} {
-		if !strings.Contains(provisionDockerfile("v1.7.0", vendored), "FROM "+tag) {
+		if !strings.Contains(provisionDockerfile("v2.5.1", vendored), "FROM "+tag) {
 			t.Errorf("provisionDockerfile(vendored=%v) does not build in %s", vendored, tag)
 		}
 	}
@@ -1059,7 +1104,7 @@ func TestProvisionedContainerConfinesItsOwnControlPlane(t *testing.T) {
 	// variants — vendored and from-proxy — because a provisioned service is built
 	// from whichever the orchestrator's own deployment produces.
 	for _, vendored := range []bool{true, false} {
-		dockerfile := provisionDockerfile("v1.7.0", vendored)
+		dockerfile := provisionDockerfile("v2.5.1", vendored)
 		if !strings.Contains(dockerfile, "WORKDIR "+containerWorkspaceDir) {
 			t.Errorf("provisionDockerfile(vendored=%v) does not use %s as its WORKDIR, so the "+
 				"entrypoint's --workspace names a directory the project is not in",

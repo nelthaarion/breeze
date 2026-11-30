@@ -1186,21 +1186,17 @@ func (o *orchestrator) provisionFleet(
 		return errorResult(err.Error())
 	}
 
-	// Two spellings of one aggregator, because "where is it" has two answers.
+	// The aggregator has two addresses. aggregatorURL is the host-side published port
+	// returned to callers and read by the Fleet tools. writeURL is the in-container
+	// address: the hosting service reaches its sidecar through loopback, while peer
+	// services are switched to the host container's private bridge IP after it starts.
 	//
-	// aggregatorURL is host-side: it is what the caller reads, and what a Fleet tool
-	// running outside Docker connects to.
-	//
-	// writeURL is what the services use, and it cannot be the same value. Inside a
-	// container, 127.0.0.1 is that container — a tracer pointed at the host loopback
-	// exports spans into its own empty port and drops them, silently, since export is
-	// asynchronous and a tracer does not fail a request because its buffer could not be
-	// flushed. The symptom is a fleet that runs perfectly and records nothing.
-	//
-	// host.docker.internal is the host as seen from a container. It is native on Docker
-	// Desktop and provided on Linux by the --add-host below, so one value works on both.
+	// Do not route peer traffic through the host-published port. Docker publishes these
+	// ports on 127.0.0.1 for isolation, and on Linux that listener is not reachable via
+	// host-gateway from another container. The container's private IP avoids that bind
+	// mismatch without exposing the aggregator on a host interface.
 	aggregatorURL := fmt.Sprintf("http://%s:%d/fleet", host, aggregatorPort)
-	writeURL := fmt.Sprintf("http://%s:%d/fleet", dockerHostAlias, aggregatorPort)
+	writeURL := fmt.Sprintf("http://127.0.0.1:%d/fleet", containerAggregatorPort)
 
 	plans := make([]provisionPlan, 0, len(requests))
 	release := func() {
@@ -1281,6 +1277,29 @@ func (o *orchestrator) provisionFleet(
 		}
 		result.Services = append(result.Services, resultFor(service, plans[i].token, status, notes))
 		plans[i].cleanup()
+
+		if plans[i].name == hostedBy {
+			aggregatorIP, err := docker.containerBridgeIPv4(ctx, service.ContainerID)
+			if err != nil {
+				// The host is already registered, so rollback owns its ports. If Docker
+				// cannot report the network address, do not start peers with a URL that
+				// cannot work and leave a half-provisioned fleet behind.
+				result.Notes = append(result.Notes, o.rollbackFleet(ctx, docker, reg, result.Services)...)
+				for j := i + 1; j < len(plans); j++ {
+					plans[j].releasePorts(o.ports)
+					plans[j].cleanup()
+				}
+				return structuredErrorResult(fmt.Sprintf("%s started, but its container IPv4 address could not be read; the fleet was rolled back: %v", plans[i].name, err), result)
+			}
+
+			// The hosting service uses 127.0.0.1 inside its own container. All peers
+			// share Docker's default bridge, so they reach the aggregator directly at
+			// the host container's private address and its container port.
+			writeURL = fmt.Sprintf("http://%s:%d/fleet", aggregatorIP, containerAggregatorPort)
+			for j := i + 1; j < len(plans); j++ {
+				plans[j].env["FLEET_WRITE_URL"] = writeURL
+			}
+		}
 	}
 
 	hostEntry, err := reg.get(hostedBy)

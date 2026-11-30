@@ -13,6 +13,7 @@ package mcp
 // on every provision, because no caller asked for it.
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -190,6 +191,50 @@ func TestRefuseHostAccessAllowsWhatProvisioningActuallyNeeds(t *testing.T) {
 			t.Errorf("a command provisioning genuinely issues was refused:\ndocker %s\n%v",
 				strings.Join(args, " "), err)
 		}
+	}
+}
+
+// TestContainerBridgeIPv4ReadsOnlyTheDefaultBridge ensures peer URLs use an address
+// shared by every provisioned container. These containers are started without --network,
+// so Docker attaches them to the default bridge; selecting an arbitrary address from a
+// secondary network could produce a URL the peers cannot route to.
+func TestContainerBridgeIPv4ReadsOnlyTheDefaultBridge(t *testing.T) {
+	const wantFormat = `{{with index .NetworkSettings.Networks "bridge"}}{{.IPAddress}}{{end}}`
+
+	var gotArgs []string
+	docker := &dockerClient{
+		binary: "docker-fake",
+		run: func(_ context.Context, _ string, args ...string) (string, error) {
+			gotArgs = append([]string(nil), args...)
+			return "172.19.0.2\n", nil
+		},
+	}
+
+	got, err := docker.containerBridgeIPv4(context.Background(), "container-id")
+	if err != nil {
+		t.Fatalf("containerBridgeIPv4 returned an error: %v", err)
+	}
+	if got != "172.19.0.2" {
+		t.Fatalf("containerBridgeIPv4 = %q, want 172.19.0.2", got)
+	}
+	if len(gotArgs) != 4 || gotArgs[0] != "inspect" || gotArgs[1] != "--format" ||
+		gotArgs[2] != wantFormat || gotArgs[3] != "container-id" {
+		t.Errorf("docker inspect argv = %#v, want inspect --format %q container-id", gotArgs, wantFormat)
+	}
+}
+
+// TestContainerBridgeIPv4RejectsAnAddresslessContainer fails closed. Starting peer
+// containers with the loopback fallback would silently recreate the empty-topology bug.
+func TestContainerBridgeIPv4RejectsAnAddresslessContainer(t *testing.T) {
+	docker := &dockerClient{
+		binary: "docker-fake",
+		run: func(_ context.Context, _ string, _ ...string) (string, error) {
+			return "", nil
+		},
+	}
+
+	if got, err := docker.containerBridgeIPv4(context.Background(), "container-id"); err == nil {
+		t.Fatalf("containerBridgeIPv4 = %q, nil error; want an error when the bridge has no IPv4", got)
 	}
 }
 

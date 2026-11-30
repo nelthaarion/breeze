@@ -6,6 +6,23 @@ All changes made to the Breeze framework.
 
 ## [Unreleased]
 
+### Fleet provisioning: Linux container-to-aggregator routing
+
+- **Fixed Fleet heartbeats and spans silently missing from provisioned fleets on Linux.** The
+  aggregator's host-published port is intentionally bound to `127.0.0.1`, so a peer container
+  cannot reach that listener through `host.docker.internal`/`host-gateway`. The hosting service
+  now writes to its own loopback on the aggregator's container port; peer services use the
+  hosting container's private bridge IPv4 address on that same container port. The public
+  `aggregator_url` remains the host-side loopback-published address, and no additional host
+  interface is exposed.
+
+### Fleet provisioning: proxy-built images
+
+- **Fixed release-mode Fleet hosts missing the aggregator executable.** The Dockerfile
+  generated when no local Breeze source tree is available now installs and copies
+  `fleet-aggregator` at the same pinned module version as `breeze-mcp`; the entrypoint
+  can therefore start the optional aggregator in both source-built and proxy-built images.
+
 ### Events and workflow audit: lifecycle events nothing emitted, a condition that could kill the process, double runs on Resume, an unbounded default store
 
 A second pass over `events/`, `workflow/`, the events bridge in `observability/` and the dashboard's Events page, for

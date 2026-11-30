@@ -17,6 +17,7 @@ import (
 func newTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	return NewEngine(Config{
+		Store:                NewMemoryStore(0),
 		Bus:                  events.New(),
 		DisableObservability: true,
 	})
@@ -170,6 +171,7 @@ func TestCompensationRunsInReverse(t *testing.T) {
 func peakParallelism(t *testing.T, maxWorkers int) int32 {
 	t.Helper()
 	e := NewEngine(Config{
+		Store:                NewMemoryStore(0),
 		Bus:                  events.New(),
 		DisableObservability: true,
 		MaxWorkers:           maxWorkers,
@@ -239,6 +241,7 @@ func TestConditionalStepIsSkipped(t *testing.T) {
 func TestPanicBecomesFailure(t *testing.T) {
 	var caught atomic.Bool
 	e := NewEngine(Config{
+		Store:                NewMemoryStore(0),
 		Bus:                  events.New(),
 		DisableObservability: true,
 		OnPanic: func(_, _ string, _ any, _ []byte) {
@@ -301,7 +304,7 @@ func TestCancellationStopsRemainingSteps(t *testing.T) {
 
 func TestEventTriggerStartsWorkflow(t *testing.T) {
 	bus := events.New()
-	e := NewEngine(Config{Bus: bus, DisableObservability: true})
+	e := NewEngine(Config{Store: NewMemoryStore(0), Bus: bus, DisableObservability: true})
 
 	type UserRegistered struct{ Email string }
 	done := make(chan string, 1)
@@ -311,7 +314,7 @@ func TestEventTriggerStartsWorkflow(t *testing.T) {
 		done <- u.Email
 		return nil
 	})
-	OnType[UserRegistered](def)
+	OnType[UserRegistered](def, 0)
 	mustRegister(t, e, def)
 
 	if err := events.EmitBus(bus, UserRegistered{Email: "a@b.c"}); err != nil {
@@ -352,7 +355,7 @@ func TestIdempotencyKeyRunsOnce(t *testing.T) {
 }
 
 func TestResumeSkipsCompletedSteps(t *testing.T) {
-	store := NewMemoryStore()
+	store := NewMemoryStore(0)
 	e := NewEngine(Config{Store: store, Bus: events.New(), DisableObservability: true})
 
 	var firstRuns, secondRuns atomic.Int32

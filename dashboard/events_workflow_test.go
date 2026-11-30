@@ -87,7 +87,7 @@ func newWorkflowDashboard(t *testing.T) (*breeze.Router, *workflow.Engine, func(
 		t.Fatal("Observability() = nil after AttachEvents; the engine would have nowhere to publish")
 	}
 
-	engine := workflow.NewEngine(workflow.Config{Bus: bus, Collector: col})
+	engine := workflow.NewEngine(workflow.Config{Store: workflow.NewMemoryStore(0), Bus: bus, Collector: col})
 	return router, engine, func() { detach() }
 }
 

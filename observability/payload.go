@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // maxPayloadChars bounds the rendered payload string. Event payloads are
@@ -33,9 +34,23 @@ func describePayload(v any) string {
 	writeValue(&sb, reflect.ValueOf(v), 0)
 	s := sb.String()
 	if len(s) > maxPayloadChars {
-		return s[:maxPayloadChars] + "…"
+		return truncateUTF8(s, maxPayloadChars) + "…"
 	}
 	return s
+}
+
+// truncateUTF8 shortens s to at most n bytes without cutting a multi-byte
+// character in half. Slicing at a byte offset produced invalid UTF-8 whenever the
+// cut fell inside a character, which the JSON encoder then replaced with U+FFFD
+// in the middle of a payload the dashboard was about to render.
+func truncateUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // maxDepth bounds recursion so a self-referential structure cannot
@@ -100,7 +115,7 @@ func writeValue(sb *strings.Builder, v reflect.Value, depth int) {
 	case reflect.String:
 		s := v.String()
 		if len(s) > 64 {
-			s = s[:64] + "…"
+			s = truncateUTF8(s, 64) + "…"
 		}
 		sb.WriteString(strconv.Quote(s))
 

@@ -82,7 +82,7 @@ func generateEvent(modulePath, name string, args []string) error {
 		fmt.Sprintf("Import as:    \"%s/events\"", modulePath),
 	}
 	if !hasBlock(featuresFileName, featureMarkerPrefix, "events") {
-		notes = append(notes, "Run `breeze add events` â€” the EventBus this needs is declared by that block.")
+		notes = append(notes, "Run `breeze add events` - the EventBus this needs is declared by that block.")
 	}
 	printNotes(notes)
 	return nil

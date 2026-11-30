@@ -75,7 +75,7 @@ func (b *Bus) probe() diag.Report {
 			"size":     rec.Size,
 			"capacity": rec.Capacity,
 			"written":  rec.Total,
-			"evicted":  rec.Total - uint64(rec.Size),
+			"evicted":  rec.Evicted,
 		},
 	}
 	if !total.LastDispatch.IsZero() {
@@ -83,6 +83,14 @@ func (b *Bus) probe() diag.Report {
 	}
 	// The pool exists only under AsyncWorkerPool, and reporting a zero-worker
 	// pool for a bus that uses goroutines would read as a misconfiguration.
+	if b.cfg.MaxAsync > 0 {
+		as := b.AsyncStats()
+		detail["max_async"] = map[string]any{
+			"limit":     as.Limit,
+			"in_flight": as.InFlight,
+			"dropped":   as.Dropped,
+		}
+	}
 	if pool.Workers > 0 {
 		detail["pool"] = map[string]any{
 			"workers":  pool.Workers,
@@ -110,6 +118,13 @@ func (b *Bus) probe() diag.Report {
 		degraded = true
 		notes = append(notes, fmt.Sprintf("%d async dispatch(es) were dropped because the pool queue "+
 			"was full. Raise QueueSize or Workers, or use OverflowSpawn.", pool.Dropped))
+	}
+	if as := b.AsyncStats(); as.Dropped > 0 {
+		degraded = true
+		notes = append(notes, fmt.Sprintf("%d async invocation(s) were dropped because MaxAsync (%d) "+
+			"were already in flight. Emitters are outrunning the listeners; raise MaxAsync, make the "+
+			"listeners faster, or set AsyncOverflow to OverflowBlock to slow the emitters down instead.",
+			as.Dropped, as.Limit))
 	}
 	if !b.cfg.Metrics {
 		notes = append(notes, "Per-event metrics are disabled for this bus, so the dispatch, "+

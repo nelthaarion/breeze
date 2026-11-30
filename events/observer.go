@@ -1,6 +1,9 @@
 package events
 
-import "time"
+import (
+	"runtime/debug"
+	"time"
+)
 
 // This file is the ENTIRE coupling surface between the event engine and
 // any observability tooling. It deliberately defines its own small value
@@ -188,29 +191,75 @@ func (b *Bus) SetObserverWithPayload(o Observer) {
 	b.setObserver(o, true)
 }
 
+// observerSlot is the attached observer and whether it asked for event payloads,
+// installed and read as one value. See Bus.obs.
+type observerSlot struct {
+	o       Observer
+	payload bool
+}
+
 // setObserver stores or clears the observer and its payload preference.
 func (b *Bus) setObserver(o Observer, payload bool) {
 	if o == nil {
 		b.obs.Store(nil)
-		b.obsPayload.Store(false)
 		return
 	}
-	b.obsPayload.Store(payload)
-	b.obs.Store(&o)
+	b.obs.Store(&observerSlot{o: o, payload: payload})
+}
+
+// DetachObserver detaches o, but only if it is still the attached observer. It
+// reports whether it detached anything.
+//
+// [Bus.SetObserver] with nil detaches whatever is attached. That is the right
+// tool to switch observability off, and the wrong one for a component that
+// attached its own observer and now wants to leave: if something else attached
+// an observer in the meantime, SetObserver(nil) silently removes that one. The
+// detach function returned by observability.AttachEvents uses this instead.
+//
+// The check and the removal are one compare-and-swap, so an observer attached by
+// someone else between them is never removed.
+//
+// o is compared with ==, so it must be of a comparable type; a pointer, which is
+// what an observer normally is, always is. An observer whose dynamic type cannot
+// be compared is never reported as attached.
+func (b *Bus) DetachObserver(o Observer) bool {
+	if o == nil {
+		return false
+	}
+	slot := b.obs.Load()
+	if slot == nil || !sameObserver(slot.o, o) {
+		return false
+	}
+	return b.obs.CompareAndSwap(slot, nil)
+}
+
+// sameObserver compares two observers, reporting false rather than panicking when
+// their dynamic type is not comparable.
+func sameObserver(a, b Observer) (same bool) {
+	defer func() {
+		if recover() != nil {
+			same = false
+		}
+	}()
+	return a == b
 }
 
 // Observer returns the currently attached observer, or nil.
 func (b *Bus) Observer() Observer {
-	return b.observer()
+	o, _ := b.observer()
+	return o
 }
 
-// observer loads the attached observer. This is the hot-path accessor:
-// one atomic pointer load, and nil when nothing is attached.
-func (b *Bus) observer() Observer {
-	if p := b.obs.Load(); p != nil {
-		return *p
+// observer loads the attached observer, and whether it asked for payloads. This
+// is the hot-path accessor: one atomic pointer load, and (nil, false) when nothing
+// is attached. A dispatch calls it once and uses both answers for its whole
+// length, so the observer it notifies and the payload it hands over always belong
+// together.
+func (b *Bus) observer() (Observer, bool) {
+	if slot := b.obs.Load(); slot != nil {
+		return slot.o, slot.payload
 	}
-	return nil
+	return nil, false
 }
 
 // ObserverEnabled reports whether an observer is attached.
@@ -247,6 +296,11 @@ func (b *Bus) notifyListenerEnd(o Observer, c ListenerOutcome) {
 
 // recoverObserver swallows a panic raised by observer code and routes it
 // to the bus's panic handler.
+//
+// The report carries the stack. It used to be empty, so the default handler
+// printed "[PANIC] ..." followed by nothing, which left a panicking observer — the
+// one place third-party code runs on every dispatch — with no way to find the
+// line that panicked.
 func (b *Bus) recoverObserver(event string) {
 	r := recover()
 	if r == nil {
@@ -257,6 +311,7 @@ func (b *Bus) recoverObserver(event string) {
 			Event:    event,
 			Listener: "<observer>",
 			Value:    r,
+			Stack:    debug.Stack(),
 		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -251,17 +252,35 @@ type Context struct {
 	correlation string
 	payloadVal  any
 
-	// step and attempt change as execution advances, so they are
-	// guarded like the metadata is.
-	mu      *sync.RWMutex
-	step    *string
-	attempt *int
-	meta    map[string]any
+	// step and attempt say which step this Context was handed to and which
+	// attempt it is. They belong to the Context, not to the execution:
+	// forStep gives every step invocation its own copy, written once before
+	// the step runs, so they need no lock.
+	//
+	// They used to be pointers shared by every copy of the execution's Context,
+	// and each step overwrote them as it started. Steps in one DAG level run
+	// concurrently, so a parallel step that asked ctx.Step() or ctx.Attempt()
+	// could be told the name and attempt of a sibling — enough to key an external
+	// call's idempotency token on the wrong attempt.
+	step    string
+	attempt int
+
+	// mu guards meta, which every Context of the execution shares.
+	mu   *sync.RWMutex
+	meta map[string]any
+
+	// dirty says the metadata has changed since it was last written to the Store.
+	// persist writes it, and persistMu serialises the writers so that the last one
+	// to write has the latest snapshot. All three are shared by every Context of
+	// the execution, like meta; persist is nil outside an engine.
+	dirty     *atomic.Bool
+	persistMu *sync.Mutex
+	persist   func(context.Context)
 }
 
 // newContext builds the root context for one execution. Every step
-// context is derived from it with withCtx, so they all share one
-// metadata map and one mutex.
+// context is derived from it with forStep (or withCtx), so they all share
+// one metadata map and one mutex.
 func newContext(ctx context.Context, workflow, executionID, correlationID string, payload any, meta map[string]any) *Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -269,8 +288,6 @@ func newContext(ctx context.Context, workflow, executionID, correlationID string
 	if meta == nil {
 		meta = make(map[string]any, 4)
 	}
-	step := ""
-	attempt := 0
 	return &Context{
 		Ctx:         ctx,
 		workflow:    workflow,
@@ -278,9 +295,9 @@ func newContext(ctx context.Context, workflow, executionID, correlationID string
 		correlation: correlationID,
 		payloadVal:  payload,
 		mu:          new(sync.RWMutex),
-		step:        &step,
-		attempt:     &attempt,
 		meta:        meta,
+		dirty:       new(atomic.Bool),
+		persistMu:   new(sync.Mutex),
 	}
 }
 
@@ -295,12 +312,15 @@ func (c *Context) withCtx(ctx context.Context) *Context {
 	return &cp
 }
 
-// setStep records which step is running and on which attempt.
-func (c *Context) setStep(name string, attempt int) {
-	c.mu.Lock()
-	*c.step = name
-	*c.attempt = attempt
-	c.mu.Unlock()
+// forStep returns the Context a step (or its condition, or its compensation)
+// is handed: governed by ctx, and carrying the step's own name and attempt.
+// Metadata stays shared with the rest of the execution.
+func (c *Context) forStep(ctx context.Context, name string, attempt int) *Context {
+	cp := *c
+	cp.Ctx = ctx
+	cp.step = name
+	cp.attempt = attempt
+	return &cp
 }
 
 // payload returns the untyped value the execution was started with.
@@ -316,19 +336,14 @@ func (c *Context) ExecutionID() string { return c.executionID }
 // as the request that started it.
 func (c *Context) CorrelationID() string { return c.correlation }
 
-// Step returns the name of the step currently running.
-func (c *Context) Step() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return *c.step
-}
+// Step returns the name of the step this Context was handed to. It is not
+// affected by other steps running at the same time.
+func (c *Context) Step() string { return c.step }
 
-// Attempt returns the 1-based attempt number of the current step.
-func (c *Context) Attempt() int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return *c.attempt
-}
+// Attempt returns the 1-based attempt number of the step this Context was
+// handed to, or 0 outside a step (in a step's condition, or on a Context that no
+// step owns).
+func (c *Context) Attempt() int { return c.attempt }
 
 // Set stores a value for later steps to read. It is safe to call from
 // steps running concurrently.
@@ -336,6 +351,7 @@ func (c *Context) Set(key string, value any) {
 	c.mu.Lock()
 	c.meta[key] = value
 	c.mu.Unlock()
+	c.dirty.Store(true)
 }
 
 // Get returns a value stored by an earlier step.
@@ -387,9 +403,38 @@ func Payload[T any](c *Context) (T, bool) {
 	if c == nil {
 		return zero, false
 	}
+	// A resumed execution holds its payload as the bytes the Store kept, because
+	// the type it had is not known until a step asks for one. Decode it now, into
+	// the type that was asked for. This is checked first: for T = any the type
+	// assertion below would otherwise succeed with the wrapper itself.
+	if rp, ok := c.payload().(*restoredPayload); ok {
+		var out T
+		if err := rp.codec.Decode(rp.data, &out); err != nil {
+			return zero, false
+		}
+		return out, true
+	}
 	v, ok := c.payload().(T)
 	if !ok {
 		return zero, false
 	}
 	return v, true
+}
+
+// restoredPayload is the payload of a resumed execution: the bytes the Store
+// kept and the codec that wrote them. See [Payload].
+type restoredPayload struct {
+	data  []byte
+	codec PayloadCodec
+}
+
+// metaSnapshot returns a copy of the metadata, for persisting.
+func (c *Context) metaSnapshot() map[string]any {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make(map[string]any, len(c.meta))
+	for k, v := range c.meta {
+		out[k] = v
+	}
+	return out
 }

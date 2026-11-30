@@ -240,6 +240,7 @@ func registerWorkflow() {
 		DependsOn: []string{"events", "observability", "dashboard"},
 		Build: func(fs *flag.FlagSet) func(featureCtx) (featureOutput, error) {
 			workers := fs.Int("workers", 0, "max concurrent step workers (0 = one per CPU)")
+			maxFinished := fs.Int("max-finished", 1000, "finished executions the in-memory workflow store keeps (0 = unlimited: memory grows without bound)")
 			shutdown := fs.Duration("shutdown-timeout", 0, "how long Shutdown waits for in-flight runs (default 30s)")
 
 			return func(ctx featureCtx) (featureOutput, error) {
@@ -258,6 +259,11 @@ func registerWorkflow() {
 				}
 
 				var cfg strings.Builder
+				// The in-memory store used to be the engine's silent default, so how much history it
+				// kept was a decision nobody made. The engine now refuses to start without a store,
+				// and NewMemoryStore refuses to be built without a bound: the generated code names
+				// the choice in a constant, where it is in front of whoever reads the file.
+				cfg.WriteString("\t\tStore:           workflow.NewMemoryStore(workflowKeepFinished),\n")
 				if ctx.HasEvents {
 					cfg.WriteString("\t\tBus:             EventBus,\n")
 				}
@@ -326,7 +332,17 @@ func ShutdownWorkflow() {
 	}
 }`, collectorPrelude, cfg.String(), timeout)
 
+				// Prepended rather than formatted into the template, whose arguments are positional.
+				body = fmt.Sprintf(`// workflowKeepFinished is how many finished executions the in-memory store keeps; the oldest
+// beyond it are forgotten, with their steps and idempotency keys. The framework has no default
+// for this: the number is yours to choose. 0 keeps every execution, so memory grows for as long
+// as the process runs. Replace the store with a durable workflow.Store to survive restarts.
+const workflowKeepFinished = %d
+
+`, *maxFinished) + body
+
 				notes := []string{
+					fmt.Sprintf("workflowKeepFinished = %d: how many finished executions the in-memory store keeps (0 = unlimited). Choose it for your traffic.", *maxFinished),
 					"Call ShutdownWorkflow() on your shutdown path â€” in-flight runs are dropped otherwise.",
 					"Scaffold a definition with `breeze generate workflow <Name> --steps=a,b,c`.",
 				}

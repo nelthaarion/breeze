@@ -66,6 +66,8 @@ func (e *Engine) probe() diag.Report {
 		"step_retries":         e.stepRetries.Load(),
 		"in_flight":            len(e.sem),
 		"max_workers":          e.cfg.MaxWorkers,
+		"triggers_dropped":     e.triggerDropped.Load(),
+		"store_errors":         e.storeErrors.Load(),
 		"store":                storeKind(e.store),
 		"bus_attached":         e.bus != nil,
 		"observability":        e.col != nil,
@@ -86,8 +88,10 @@ func (e *Engine) probe() diag.Report {
 			"the dashboard's Events page. The counters above are unaffected.")
 	}
 	if _, memory := e.store.(*MemoryStore); memory {
-		notes = append(notes, "The store is the in-memory default, so execution state does not survive "+
-			"a restart and Engine.Resume will find nothing after one.")
+		notes = append(notes, "The store is in memory, so execution state does not survive "+
+			"a restart and Engine.Resume will find nothing after one. Unless it was created with "+
+			"NewMemoryStore(0) it keeps only the most recent finished executions, so older ones are "+
+			"forgotten, idempotency keys included.")
 	}
 
 	if e.closed.Load() {
@@ -104,6 +108,21 @@ func (e *Engine) probe() diag.Report {
 	// rather than a business one.
 	if started > 0 && failed == started {
 		return diag.Degraded(summary+" — every execution has failed", detail).WithNotes(notes...)
+	}
+
+	// The two conditions below are the engine losing work or history rather than
+	// a workflow failing, so they are the engine's fault and degrade it.
+	if n := e.storeErrors.Load(); n > 0 {
+		notes = append(notes, fmt.Sprintf("%d Store call(s) failed while recording execution state. "+
+			"The executions carried on, but what the store holds may be behind what happened — "+
+			"a restart's Resume would work from it. Set Config.OnStoreError to see each error.", n))
+		return diag.Degraded(summary+" — the store is failing", detail).WithNotes(notes...)
+	}
+	if n := e.triggerDropped.Load(); n > 0 {
+		notes = append(notes, fmt.Sprintf("%d event trigger(s) were dropped because the workflow's maxInFlight "+
+			"bound (the last argument of workflow.On / OnType) was already reached. Events are arriving "+
+			"faster than the workflows finish; raise the bound, or make the workflows faster.", n))
+		return diag.Degraded(summary+" — triggers are being dropped", detail).WithNotes(notes...)
 	}
 	return diag.OK(summary, detail).WithNotes(notes...)
 }

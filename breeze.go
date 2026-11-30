@@ -939,6 +939,10 @@ func (s *Breeze) RunOn(host string, port int, multiCore bool) error {
 	h := host
 	s.listenHost.Store(&h)
 
+	// Before the engine options are read, so a listener that adjusts configuration
+	// is heard.
+	s.emitStarting(host, port)
+
 	// The poll-yield policy is decided once, here, from what SetPollYield stored and from the routes
 	// registered by now. A loop that then runs without gnet's pre-block yield makes up for it right
 	// after it hands a request to a worker (see yieldOnDispatch).

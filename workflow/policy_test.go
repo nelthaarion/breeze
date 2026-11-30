@@ -149,7 +149,7 @@ func TestCancelledContextIsNeverRetried(t *testing.T) {
 func TestRetryableHookRunsPerAttempt(t *testing.T) {
 	// The engine must consult the policy on each failure, not cache the
 	// first verdict: an error that becomes fatal must stop the retries.
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 
 	var calls int
 	def := New("wf").Step("s", func(*Context) error {
@@ -180,7 +180,7 @@ func TestRetryableHookRunsPerAttempt(t *testing.T) {
 // --- remaining builder options ---
 
 func TestStepMetaAndCompensationTimeout(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 
 	var compensated bool
 	def := New("wf").
@@ -213,7 +213,7 @@ func TestStepMetaAndCompensationTimeout(t *testing.T) {
 func TestDefinitionRetryAppliesToEveryStep(t *testing.T) {
 	// A definition-level policy is the default for steps that do not
 	// set their own, so it must reach a step with no WithRetry.
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 
 	var attempts int
 	def := New("wf").
@@ -234,7 +234,7 @@ func TestDefinitionRetryAppliesToEveryStep(t *testing.T) {
 }
 
 func TestStepRetryOverridesDefinitionRetry(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 
 	var attempts int
 	def := New("wf").
@@ -261,8 +261,8 @@ type policyTestEvent struct{ ID int }
 func TestOnAndOnTypeSubscribeIdentically(t *testing.T) {
 	// On takes a sample value purely for inference; it must build the
 	// same trigger as the explicit form.
-	byValue := On(New("a").Step("s", func(*Context) error { return nil }), policyTestEvent{})
-	byType := OnType[policyTestEvent](New("b").Step("s", func(*Context) error { return nil }))
+	byValue := On(New("a").Step("s", func(*Context) error { return nil }), policyTestEvent{}, 0)
+	byType := OnType[policyTestEvent](New("b").Step("s", func(*Context) error { return nil }), 0)
 
 	if byValue.trig == nil || byType.trig == nil {
 		t.Fatal("On/OnType did not attach a trigger")
@@ -277,7 +277,7 @@ func TestOnAndOnTypeSubscribeIdentically(t *testing.T) {
 
 func TestTriggerStartsWorkflowFromEvent(t *testing.T) {
 	bus := events.New()
-	engine := NewEngine(Config{Bus: bus, DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: bus, DisableObservability: true})
 
 	var (
 		mu      sync.Mutex
@@ -296,7 +296,7 @@ func TestTriggerStartsWorkflowFromEvent(t *testing.T) {
 		ran = true
 		close(done)
 		return nil
-	}), policyTestEvent{})
+	}), policyTestEvent{}, 0)
 
 	if err := engine.Register(def); err != nil {
 		t.Fatalf("Register: %v", err)
@@ -328,7 +328,7 @@ func TestShutdownUnsubscribesTriggers(t *testing.T) {
 	// After shutdown an event must not start anything, or a stopped
 	// engine would keep doing work.
 	bus := events.New()
-	engine := NewEngine(Config{Bus: bus, DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: bus, DisableObservability: true})
 
 	var started int32
 	var mu sync.Mutex
@@ -337,7 +337,7 @@ func TestShutdownUnsubscribesTriggers(t *testing.T) {
 		started++
 		mu.Unlock()
 		return nil
-	}), policyTestEvent{})
+	}), policyTestEvent{}, 0)
 	if err := engine.Register(def); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestMetadataSurvivesTheStore(t *testing.T) {
 	// Metadata is the resume-safe channel between steps, so it has to
 	// round-trip through the store as a copy, not a shared map.
 	ctx := context.Background()
-	s := NewMemoryStore()
+	s := NewMemoryStore(0)
 	meta := map[string]string{"tenant": "acme"}
 	if err := s.CreateWorkflow(ctx, WorkflowRecord{
 		ExecutionID: "e1", Workflow: "wf", State: StateRunning,

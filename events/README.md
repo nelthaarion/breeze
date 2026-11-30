@@ -17,7 +17,7 @@
 - **Inspection**: runtime introspection for dashboards
 - **Metrics**: per-event statistics
 - **Event recorder**: ring-buffer history for debugging
-- **Framework events**: built-in events for HTTP, WebSocket, OAuth2, routing, scheduling, and plugins
+- **Framework events**: a catalogue of built-in event types; the server publishes the application lifecycle ones (see [Framework Events](#framework-events) for what is and is not emitted)
 
 ## Installation
 
@@ -332,7 +332,30 @@ events.EmitAsyncBus(bus, MyEvent{})
 
 Caps goroutine usage. When the queue is full, `AsyncOverflow` selects the policy:
 - `OverflowSpawn` (default): spawn a goroutine for the rejected task
+- `OverflowBlock`: make the emitter wait for room (never from a network event-loop goroutine)
 - `OverflowDrop`: discard the task
+
+A bus that does not set `AsyncOverflow` spawns, as documented: the zero value is
+`OverflowDefault`, a sentinel that `New` normalizes to `OverflowSpawn`, so `OverflowBlock` can still
+be asked for by name without being the default.
+
+### Bounding all async work: `MaxAsync`
+
+Spawning means nothing bounds the goroutines: a bus whose emitters outrun its listeners — an
+event per request, say — grows until the process is killed, and `AsyncGoroutine` mode has no
+queue at all. `Config.MaxAsync` is the hard ceiling on async invocations in flight (queued or
+running), in either mode:
+
+```go
+bus := events.New(events.Config{MaxAsync: 2000}) // 0 (the default) = unlimited
+```
+
+At the ceiling an invocation is refused according to `AsyncOverflow`: `OverflowBlock` makes the
+emitter wait for a slot (and wakes it if the bus is closed); anything else — including the
+default `OverflowSpawn`, which exists to exceed the queue and so cannot exceed this — drops it and
+counts it. `bus.AsyncStats()` reports the limit, the invocations in flight and the number
+dropped, and the diagnostic probe turns degraded while any have been. A dropped once-listener is
+not consumed.
 
 ### Wait for Completion
 
@@ -471,32 +494,35 @@ Topic subscriptions are listeners on one `RawMessage` event, so a publish evalua
 
 ## Framework Events
 
-Breeze emits built-in events:
+The package declares a catalogue of built-in event types (`framework.go`). Which of them something actually emits is worth knowing before you subscribe, because a listener for an event nobody publishes waits for ever:
+
+| Events | Emitted by |
+|---|---|
+| `ApplicationStarting`, `ApplicationStarted`, `ApplicationStopping`, `ApplicationStopped` | the server itself, from `Run` and `Stop`, on `events.Default` |
+| `Workflow*` | the workflow engine, on its bus |
+| `DatabaseQuery` | the dashboard's `Collector.PushQuery`, when events are attached |
+| everything else (`Request*`, `Route*`, `Client*`, `Message*`, `OAuth*`, `TokenRefreshed`, `Plugin*`, `Job*`, `ConfigReloaded`, the authentication events) | **nothing in the core.** They are declared for the subsystem that owns them to publish — a plugin, an OAuth2 or scheduler integration, your own middleware |
+
+The per-request events are left out of the core on purpose: emitting one costs a lookup on every request, on the path the framework is tuned hardest to keep short. An application that wants them publishes them from a middleware, where it can also decide which requests are worth the cost.
+
+The application lifecycle events are delivered like this: `ApplicationStarting` runs synchronously before the engine options are read, so a listener can still change configuration; `ApplicationStarted` is dispatched asynchronously from the engine's boot hook, so a slow listener cannot delay the first connection; `ApplicationStopping` and `ApplicationStopped` are waited for by `Stop`, but never beyond the context `Stop` was given.
 
 ```go
-// Application lifecycle
+// Application lifecycle (emitted by the server)
 events.On(events.ApplicationStarted{}, func(ctx *events.Context, e events.ApplicationStarted) error {
-	log.Println("app started")
+	log.Println("app started on", e.Address)
 	return nil
 })
 
-// HTTP
+events.On(events.ApplicationStopping{}, func(ctx *events.Context, e events.ApplicationStopping) error {
+	return flushBuffers() // runs before connections are drained
+})
+
+// HTTP: published by your own middleware, not by the core
 events.On(events.RequestFinished{}, func(ctx *events.Context, e events.RequestFinished) error {
 	log.Printf("%s %s -> %d (%v)", e.Method, e.Route, e.Status, e.Duration)
 	return nil
 })
-
-// OAuth2
-events.On(events.TokenRefreshed{}, ...)
-
-// WebSocket
-events.On(events.ClientConnected{}, ...)
-
-// Scheduler
-events.On(events.JobFailed{}, ...)
-
-// Plugins
-events.On(events.PluginInstalled{}, ...)
 ```
 
 See `framework.go` for the full list.

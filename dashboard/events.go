@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/nelthaarion/breeze/v2"
@@ -42,6 +43,16 @@ const eventStreamDefaultCapacity = 500
 // Payload capture is off. Use [Collector.AttachEventsWithPayload] to
 // record event field values, which costs an extra allocation per dispatch
 // and stores masked payload text.
+//
+// A bus carries one observer, so a dashboard attaches to one bus at a time:
+// calling AttachEvents (or AttachEventsWithPayload) again replaces the previous
+// attachment, and the earlier detach function then does nothing. The detach
+// function is safe to call more than once and from several goroutines, and it
+// removes only what this attachment installed — an observer someone else has put
+// on the bus since is left alone.
+//
+// Free text the events carry — an error message, mainly — is shown with
+// secret-looking values masked, as on the Logs page.
 func (c *Collector) AttachEvents(bus *events.Bus) (detach func()) {
 	return c.attachEvents(bus, false)
 }
@@ -61,6 +72,18 @@ func (c *Collector) AttachEventsWithPayload(bus *events.Bus) (detach func()) {
 func (c *Collector) attachEvents(bus *events.Bus, payload bool) func() {
 	if bus == nil {
 		return func() {}
+	}
+
+	// A second attach replaces the first. Attaching twice used to stack a second
+	// collector, a second set of bus listeners and a second forwarding goroutine on
+	// top of the first, and overwrite the only references to it: every event reached
+	// the page twice, and the first attach's resources could no longer be released
+	// by anything but its own detach function, which the caller had discarded.
+	c.eventsMu.Lock()
+	prev := c.eventsDetach
+	c.eventsMu.Unlock()
+	if prev != nil {
+		prev()
 	}
 
 	capacity := c.cfg.EventCapacity
@@ -84,6 +107,7 @@ func (c *Collector) attachEvents(bus *events.Bus, payload bool) func() {
 	// because the ring buffer only ever receives an execution once it has
 	// already finished.
 	live := newWorkflowLive()
+	live.mask = c.maskText
 	detachLive := live.attach(bus)
 
 	// Query events are handled as typed framework events. This keeps the
@@ -91,65 +115,103 @@ func (c *Collector) attachEvents(bus *events.Bus, payload bool) func() {
 	// avoiding payload capture in the generic observability bridge.
 	events.Name[events.DatabaseQuery](bus, "database.query")
 	querySub := events.OnBus(bus, events.DatabaseQuery{}, func(_ *events.Context, ev events.DatabaseQuery) error {
-		if c.hub != nil {
-			q := queryEvent{
-				ID:         ev.ID,
-				Time:       time.Unix(0, ev.Time).UTC().Format(time.RFC3339Nano),
-				SQL:        ev.SQL,
-				DurationUS: ev.DurationUS,
-				Rows:       ev.Rows,
-				File:       ev.File,
-				Line:       ev.Line,
-				Slow:       ev.Slow,
-				Error:      ev.Error,
-			}
-			eventID, _ := strconv.ParseUint(ev.ID, 16, 64)
-			row := eventRow{
-				ID:         eventID,
-				Name:       "database.query",
-				Source:     "database",
-				Time:       q.Time,
-				DurationMS: float64(q.DurationUS) / 1000,
-				Failed:     q.Error != "",
-				Error:      q.Error,
-				Query:      &q,
-			}
-			pushEvent(c.hub, "event", row)
+		// Nobody watching: the projection below formats a timestamp and builds two
+		// structs, and it runs on the goroutine that executed the query. pushEvent
+		// would discard the result, so skip the work that produces it.
+		if !c.hasLiveClients() {
+			return nil
 		}
+		q := queryEvent{
+			ID:         ev.ID,
+			Time:       time.Unix(0, ev.Time).UTC().Format(time.RFC3339Nano),
+			SQL:        ev.SQL,
+			DurationUS: ev.DurationUS,
+			Rows:       ev.Rows,
+			File:       ev.File,
+			Line:       ev.Line,
+			Slow:       ev.Slow,
+			Error:      c.maskText(ev.Error),
+		}
+		eventID, _ := strconv.ParseUint(ev.ID, 16, 64)
+		row := eventRow{
+			ID:         eventID,
+			Name:       "database.query",
+			Source:     "database",
+			Time:       q.Time,
+			DurationMS: float64(q.DurationUS) / 1000,
+			Failed:     q.Error != "",
+			Error:      q.Error,
+			Query:      &q,
+		}
+		pushEvent(c.hub, "event", row)
 		return nil
 	}).Named("dashboard.query-stream")
-
-	c.eventsMu.Lock()
-	c.eventBus = bus
-	c.eventCol = col
-	c.wfLive = live
-	c.querySub = querySub
-	c.eventsMu.Unlock()
 
 	// Bridge the collector's live stream onto the dashboard hub. The
 	// forwarding goroutine is what makes the Events page live rather than
 	// poll-only; it exits when the stream closes.
 	stopStream := c.forwardEventSignals(col)
 
-	return func() {
-		detachBus()
-		detachLive()
-		if querySub != nil {
+	// The detach function is idempotent, and it only clears what this attach set:
+	// by the time a stale one runs, a later attach may have installed its own
+	// collector, and clearing the fields unconditionally switched that one off.
+	var once sync.Once
+	detach := func() {
+		once.Do(func() {
+			detachBus()
+			detachLive()
 			querySub.Unsubscribe()
-		}
-		stopStream()
-		col.Close()
+			stopStream()
+			col.Close()
 
-		c.eventsMu.Lock()
-		if c.eventBus == bus {
-			c.eventBus = nil
-		}
-		if c.querySub == querySub {
-			c.querySub = nil
-		}
-		c.eventCol = nil
-		c.wfLive = nil
-		c.eventsMu.Unlock()
+			c.eventsMu.Lock()
+			if c.eventCol == col {
+				c.eventBus = nil
+				c.querySub = nil
+				c.eventCol = nil
+				c.wfLive = nil
+				c.eventsDetach = nil
+			}
+			c.eventsMu.Unlock()
+		})
+	}
+
+	c.eventsMu.Lock()
+	c.eventBus = bus
+	c.eventCol = col
+	c.wfLive = live
+	c.querySub = querySub
+	c.eventsDetach = detach
+	c.eventsMu.Unlock()
+
+	return detach
+}
+
+// hasLiveClients reports whether anything is connected to the dashboard's
+// WebSocket hub, which is the only thing the event projections are built for.
+func (c *Collector) hasLiveClients() bool {
+	return c.hub != nil && c.hub.clientCount() > 0
+}
+
+// maskText redacts what looks like a secret in free text that application code or a
+// driver produced — an error message, mainly — before it is shown on the page.
+//
+// Errors are the one field the events pipeline carries that no struct-field name can
+// vouch for: a failed query reports the DSN it was given, a failed HTTP call the URL it
+// dialled. The same two filters the Logs and Architecture pages apply are used here, so
+// a line reads the same wherever it is shown.
+func (c *Collector) maskText(s string) string {
+	if s == "" {
+		return s
+	}
+	return redactAddress(maskLineWith(c.keysForMasking(), s))
+}
+
+// maskEventRow applies maskText to the free-text fields of a row.
+func (c *Collector) maskEventRow(row *eventRow) {
+	row.Error = c.maskText(row.Error)
+	for i := range row.Spans {
+		row.Spans[i].Error = c.maskText(row.Spans[i].Error)
 	}
 }
 
@@ -180,21 +242,24 @@ func (c *Collector) forwardEventSignals(col *observability.Collector) func() {
 				if sig.Source == observability.SourceEvents && sig.Name == "database.query" {
 					continue
 				}
-				if c.hub != nil {
-					pushEvent(c.hub, "event", eventRowFrom(sig))
+				if c.hasLiveClients() {
+					row := eventRowFrom(sig)
+					c.maskEventRow(&row)
+					pushEvent(c.hub, "event", row)
 				}
 			}
 		}
 	}()
 
-	var stopped bool
+	// Once, not a flag: the detach function this serves can be called from two
+	// places at the same time (a deferred call and a shutdown hook, say), and a
+	// plain bool let both through to close(done) twice.
+	var once sync.Once
 	return func() {
-		if stopped {
-			return
-		}
-		stopped = true
-		close(done)
-		unsub()
+		once.Do(func() {
+			close(done)
+			unsub()
+		})
 	}
 }
 
@@ -223,6 +288,7 @@ func (c *Collector) EventsAttached() bool { return c.eventsCollector() != nil }
 //	coll := dashboard.Install(app, router, cfg)
 //	detach := coll.AttachEvents(events.Default)
 //	engine := workflow.NewEngine(workflow.Config{
+//	    Store:     workflow.NewMemoryStore(1000), // required; 0 = keep every execution
 //	    Collector: coll.Observability(),
 //	})
 //
@@ -450,7 +516,9 @@ func (c *Collector) eventsView(params query) eventsPayload {
 	sigs := col.Find(q)
 	rows := make([]eventRow, 0, len(sigs))
 	for _, s := range sigs {
-		rows = append(rows, eventRowFrom(s))
+		row := eventRowFrom(s)
+		c.maskEventRow(&row)
+		rows = append(rows, row)
 	}
 
 	metrics := col.TopNames(50)

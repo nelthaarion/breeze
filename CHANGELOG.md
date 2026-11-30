@@ -6,6 +6,128 @@ All changes made to the Breeze framework.
 
 ## [Unreleased]
 
+### Events and workflow audit: lifecycle events nothing emitted, a condition that could kill the process, double runs on Resume, an unbounded default store
+
+A second pass over `events/`, `workflow/`, the events bridge in `observability/` and the dashboard's Events page, for
+defects, missing implementations, security and performance problems. Every item has a test that fails without the fix
+(`events/hardening_test.go`, `workflow/hardening_test.go`, `observability/hardening_test.go`,
+`dashboard/events_hardening_test.go`, `lifecycle_events_test.go`).
+
+**Missing implementation: the application lifecycle events were never emitted.** `ApplicationStarting`,
+`ApplicationStarted`, `ApplicationStopping` and `ApplicationStopped` were declared and the events README said "Breeze
+emits built-in events", but nothing in the framework published them, so a listener waited for ever. `Run`/`Stop` now emit
+them on `events.Default`, once per process and off the request path: `Starting` synchronously before the engine options
+are read, `Started` asynchronously from the boot hook (a slow listener cannot delay the first connection), `Stopping` and
+`Stopped` waited for by `Stop` but never past its context. The README and `framework.go` now say exactly which events
+something emits; the per-request and WebSocket events stay unemitted by the core on purpose (they would add work to every
+request) and are documented as such.
+
+**Workflow: a step's condition could end the process.** A `WithCondition` function ran outside the recovery the step
+itself has, on a goroutine of its own, so a panic in it — typically a type assertion on a payload a resumed execution
+does not have — took the whole process down where the same panic in the step fails one step. It now fails the step
+(`ErrStepPanicked`, no retry, reported to `OnPanic`). A panic inside `OnPanic` is contained as well.
+
+**Workflow: parallel steps read each other's identity.** `ctx.Step()` and `ctx.Attempt()` were pointers shared by every
+copy of the execution's context and rewritten by each step as it started. A step running beside another could be told it
+was that one, on that one's attempt. Each step invocation now has its own.
+
+**Workflow: Resume.** It rewrote the record without the idempotency key (so a duplicate of the original request after a
+restart ran again) and stamped it with the current definition's version (erasing what `Version` is recorded for). It
+started a second copy of any execution that was already running, because the store lists everything unfinished; an
+execution that finished between Resume's snapshot and its goroutine starting was reopened as pending; and when the step
+history could not be read it assumed no step had run and ran them all again. Resume now keeps the key and the version,
+skips what this engine is running, re-checks the record is still unfinished, and leaves the execution alone when the
+history cannot be read.
+
+**Workflow: a timed-out execution whose rollback failed was recorded as `compensating` for ever.** The transition table had
+no `compensating -> timed_out` edge, the final update was refused, and the record stayed non-terminal, so Resume ran the
+whole workflow again. The edge is added.
+
+**Workflow: idempotency.** The in-process gate was taken after the store lookup, which left a window in which two starts of
+one key both ran; the loser of two simultaneous starts got a result with no execution id; and across processes sharing a
+store nothing could stop both. The gate is now taken first, the loser gets the winner's `ExecutionID`, and
+`MemoryStore.CreateWorkflow` refuses a second execution for a held key (stores should do the same; the engine returns the
+winner when they do). A failing key lookup still lets the workflow run, as before — a duplicate is recoverable, a dropped
+execution is not — but is now counted.
+
+**Workflow: the default store leaked — and the bound is now yours to choose.** `MemoryStore` kept every execution it was
+ever given, steps, payload and idempotency keys included, for the life of the process, and the engine built one for itself
+when nobody passed a store. A bound picked for the application is a decision nobody made, so there is no default:
+`NewMemoryStore(maxFinished int)` takes the number of finished executions to keep as a required argument (`0` or less =
+unlimited, which is the old behaviour), forgets the oldest beyond it with their steps and idempotency keys, and never
+drops one that has not finished; and **`Config.Store` is now required** — `NewEngine` panics, with the fix in the message,
+when it is nil. `ListSteps` and `PendingWorkflows` return a stable order instead of map order. This is a breaking change
+on purpose: every `NewMemoryStore()` and every `NewEngine(Config{})` needs updating (the tests, the example and the
+generated code in this repository are).
+
+**Workflow: event triggers were unbounded — `On`/`OnType` now require the bound.** Every trigger started an execution on a
+goroutine of its own with nothing limiting how many, so a burst of events outpacing the workflow grew the process until it
+died. `workflow.On(def, sample, maxInFlight)` and `workflow.OnType[T](def, maxInFlight)` take the most executions that
+trigger may have in flight as a required argument (`0` or less = unlimited); the excess is dropped on the emitter's
+goroutine before anything is allocated for it, and counted as `triggers_dropped` in the diagnostic probe, which reports
+degraded. The bound is per workflow because how many is too many depends on the workflow. Breaking: existing `On`/`OnType`
+calls need the extra argument.
+
+**Workflow: store errors were discarded.** A failing `UpdateWorkflow` or `SaveStep` left an engine that looked healthy and
+recorded nothing. They are now counted (`store_errors`, degraded in the probe) and passed to the new
+`Config.OnStoreError`; the execution still carries on. State changes are persisted with a context that survives the
+execution's own cancellation.
+
+**Workflow: smaller fixes.** A worker slot is acquired with the execution's context, so a cancelled or timed-out
+execution no longer waits behind other executions for one. A trigger firing as `Shutdown` began could `Add` to the
+engine's `WaitGroup` while `Shutdown` was in `Wait`, and `Register` racing `Shutdown` could leave a trigger subscribed;
+both are closed. `Definition.Steps()` masks and copies step metadata, as `WithMeta` promised. A negative workflow timeout
+is rejected by `Validate` (it expired every execution before its first step). `WorkflowTimedOut` reports the deadline that
+fired: the step's own timeout for a step deadline, and an empty `Step` when the whole execution timed out, as documented.
+Execution ids carry a random suffix, so two instances sharing a database cannot mint the same one.
+
+**Workflow: the payload and the metadata are now persisted, as the documentation always claimed.** The README and `Resume`'s
+godoc said both survive a resume; neither ever did, so a resumed execution ran with no payload — a step's condition that read
+it silently skipped the step it guarded — and empty metadata. They are now written with the execution (the payload when it
+starts; the metadata when a step that changed it completes, *before* that step is recorded as completed, so a record can
+never say "done" without what the step computed) and handed back by `Resume`: `Payload[T]` decodes the stored payload into
+whatever type the step asks for, and metadata values come back in the codec's generic form (a number is a `float64` under
+JSON). A workflow whose steps never call `Set` pays no extra store write. Because everything persisted is written in the
+clear, `Config.PayloadCodec` (default `JSONCodec`) is the hook to encrypt or redact; a codec that returns no bytes persists
+nothing. A value the codec cannot encode is reported through `OnStoreError` and left out; a panicking codec is contained.
+The README also claimed `Shutdown` never waits out a retry delay — it waits for running executions, up to `ShutdownTimeout` —
+and that is corrected.
+
+**Events.** `push` bumped `Total` after releasing the lock that guards `Size`, so a reader in between saw `Size > Total`
+and the diagnostic probe's `Total - Size` wrapped to ~2^64; `RecorderStats` now has `Evicted`, which is also not inflated
+by `ClearRecorderHistory`. The observer and its "wants payloads" flag were two atomics, read at different moments of a dispatch (the
+observer when it starts, the flag when it ends), so when one observer replaced another mid-dispatch the old one could be handed
+the event value it never asked for, or lose the one it had; they are now a single value, read once per dispatch. A panicking observer was reported without a stack. `Unsubscribe`
+left the removed listener (and its closure) reachable in the backing array. `Name[T](b, "")` made the event display as an
+empty string and registered "" as a name; it now restores the Go type name. `PublishAsyncBus` copied the payload and the
+metadata before finding out nobody was subscribed — the in-memory transport paid that on every export when no aggregator
+was running. New: `Bus.DetachObserver(o)` detaches `o` only if it is still the attached observer.
+
+**Events: `Config.MaxAsync`.** Nothing bounded async work: `AsyncGoroutine` starts a goroutine per invocation and
+`OverflowSpawn` one for every task the pool queue cannot hold, so emitters that outrun slow listeners — an event per
+request — grow the process until it is killed. `Config.MaxAsync` (`0` = unlimited, the default) is the hard ceiling on
+invocations in flight, queued or running, in either mode; at the ceiling `AsyncOverflow` decides — `OverflowBlock` makes
+the emitter wait for a slot (and `Close` wakes it), anything else drops and counts the invocation (`Bus.AsyncStats()`,
+and the diagnostic probe turns degraded). A dropped once-listener is not consumed.
+
+**Observability and dashboard.** A listener returning a wrapped `events.Stop` was shown as failed (`==` instead of
+`errors.Is`). The detach function from `AttachEvents` removed whatever observer was attached at that moment, including
+another component's; it now uses `DetachObserver`, and a nil bus is a no-op. `IsSensitive` now treats names ending in
+`key` as sensitive (`EncryptionKey`, `signing_key`, `X-Api-Key`) — the dashboard documented "key" but only matched the
+`api_key`/`access_key` spellings — and adds `passphrase`, `pwd`, `ssn`, `cvv`, `cvc`, `iban`. Payload truncation no longer
+cuts a character in half. On the Events page: a compensated execution was never marked finished and stayed on the live
+view as running (it emits no `WorkflowFailed`); attaching events twice stacked a second collector and forwarder on the
+first; the first attach's detach switched the second off; calling the detach function from two places could close a
+channel twice; the query listener and the signal forwarder built their projections even with no browser connected; and
+error text — a DSN, a token in a URL — reached the page unmasked (`token=...` and URL passwords are now redacted with the
+same filters the Logs and Architecture pages use).
+
+**Generators.** The CLI notes and the generated listener comment contained a double-encoded em dash (`â€”`); fixed in the
+event, listener and workflow generators.
+
+The generated workflow block follows the same rule: `breeze add workflow` writes the store's bound as a named, commented
+constant (`workflowKeepFinished`, set with the new `--max-finished` flag, default 1000) instead of relying on a default.
+
 ### MCP security review: a planning token could generate, an embedded endpoint had no workspace, and the control token leaked three ways
 
 A review of every MCP surface — the control-plane server (`internal/mcp`, `cmd/breeze-mcp`), the embedded endpoint

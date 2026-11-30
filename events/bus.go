@@ -77,6 +77,13 @@ type Bus struct {
 	// single atomic load.
 	middleware atomic.Pointer[[]Middleware]
 
+	// asyncSlots holds one token per async invocation in flight, and is nil when
+	// Config.MaxAsync is unlimited. Dropped counts the invocations the cap refused.
+	// closing is closed by Close so an emitter blocked for a slot wakes up.
+	asyncSlots   chan struct{}
+	asyncDropped atomic.Uint64
+	closing      chan struct{}
+
 	// pool is the lazily started async worker pool. It is an atomic
 	// pointer, not a plain field guarded by a sync.Once, because the
 	// diagnostics probe ([Bus.PoolStats]) and [Bus.Close] read it from other
@@ -88,14 +95,20 @@ type Bus struct {
 
 	recorder *recorder
 
-	// obs holds the optional observability hook. A nil pointer means no
-	// observer is attached, which is the case the dispatch fast path is
-	// tuned for: one atomic load and a nil check per dispatch.
-	obs atomic.Pointer[Observer]
-
-	// obsPayload records whether the observer asked to receive event
-	// payloads, which costs one interface boxing per dispatch.
-	obsPayload atomic.Bool
+	// obs holds the optional observability hook together with whether it
+	// asked to receive event payloads (which costs one interface boxing per
+	// dispatch). A nil pointer means no observer is attached, which is the case
+	// the dispatch fast path is tuned for: one atomic load and a nil check per
+	// dispatch.
+	//
+	// The observer and its payload preference are ONE value on purpose. They
+	// were two atomics, and a dispatch reads the observer when it starts and the
+	// preference when it finishes: an observer that had not asked for payloads,
+	// replaced mid-dispatch by one that had, was handed the event value it never
+	// opted into — and no order of the two stores can prevent that, because the
+	// two reads are not made at the same moment. Read once, from one slot, the
+	// pair a dispatch sees is always one that was installed together.
+	obs atomic.Pointer[observerSlot]
 
 	eventSeq    atomic.Uint64
 	listenerSeq atomic.Uint64
@@ -116,6 +129,10 @@ func New(cfg ...Config) *Bus {
 		cfg:      c,
 		byName:   make(map[string]reflect.Type),
 		recorder: newRecorder(c.RecorderSize),
+		closing:  make(chan struct{}),
+	}
+	if c.MaxAsync > 0 {
+		b.asyncSlots = make(chan struct{}, c.MaxAsync)
 	}
 	empty := make([]Middleware, 0)
 	b.middleware.Store(&empty)
@@ -254,6 +271,11 @@ func (b *Bus) workers() *workerPool {
 // Naming a type twice replaces the previous name. Names are meant to be
 // unique: if two types are given the same name, name-based lookups such as
 // [Bus.HasEvent] resolve to the one named last.
+//
+// An empty name removes the assigned name, and the event is shown under its Go
+// type name again. It used to be stored as given, which made the event display
+// as "" in the inspector, the recorder and the dashboard, and registered "" as a
+// name that [Bus.HasEvent] then resolved.
 func Name[T any](b *Bus, name string) {
 	e := entryFor[T](b)
 	key := e.typ
@@ -264,8 +286,12 @@ func Name[T any](b *Bus, name string) {
 		// have been given that name since.
 		delete(b.byName, *prev)
 	}
-	e.name.Store(&name)
-	b.byName[name] = key
+	if name == "" {
+		e.name.Store(nil)
+	} else {
+		e.name.Store(&name)
+		b.byName[name] = key
+	}
 	b.mu.Unlock()
 }
 
@@ -367,6 +393,9 @@ func (b *Bus) Reset() {
 func (b *Bus) Close() {
 	if !b.closed.CompareAndSwap(false, true) {
 		return
+	}
+	if b.closing != nil {
+		close(b.closing) // wake emitters blocked on Config.MaxAsync
 	}
 	// Taking poolMu waits out a pool that is being created right now and
 	// guarantees that any later workers() call sees closed and starts

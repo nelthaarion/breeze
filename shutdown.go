@@ -144,6 +144,12 @@ type shutdownFields struct {
 	// answer as the first rather than a second teardown or a nil.
 	stopErr atomic.Pointer[stopResult]
 
+	// startingAt and bootedAt are unix nanoseconds: when Run began and when the
+	// engine finished booting. They exist for the durations the lifecycle events
+	// report (see lifecycle_events.go); zero means it has not happened.
+	startingAt atomic.Int64
+	bootedAt   atomic.Int64
+
 	// inflight counts work that a shutdown must wait for: requests dispatched
 	// to the worker pool, and WebSocket dispatch drains.
 	//
@@ -182,6 +188,7 @@ func (s *Breeze) OnBoot(eng gnetplus.Engine) gnetplus.Action {
 	captured := eng
 	s.engine.Store(&captured)
 	s.bootOnce.Do(func() { close(s.booted) })
+	s.emitStarted()
 	return gnetplus.None
 }
 
@@ -273,7 +280,9 @@ func (s *Breeze) Stop(ctx context.Context) error {
 		}
 	}
 
+	s.emitStopping(ctx)
 	err := s.shutdown(ctx)
+	s.emitStopped(ctx, err)
 	// Stored before the close, so a waiter woken by it always sees the result.
 	s.stopErr.Store(&stopResult{err: err})
 	close(s.stopped)

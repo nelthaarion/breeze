@@ -82,6 +82,12 @@ type workflowLive struct {
 	mu    sync.RWMutex
 	execs map[string]*liveExecution
 	seq   uint64
+
+	// mask, when set, is applied to the error text a step reports before it is
+	// stored. Errors are arbitrary strings built by application code and by the
+	// drivers it calls, and they are shown on the page: a DSN, a token in a URL.
+	// Nil leaves the text as it is.
+	mask func(string) string
 }
 
 func newWorkflowLive() *workflowLive {
@@ -158,6 +164,14 @@ func (w *workflowLive) evictLocked() {
 	for i := 0; i < len(refs) && len(w.execs) > liveExecMax; i++ {
 		delete(w.execs, refs[i].id)
 	}
+}
+
+// maskText applies the configured masker to an error message.
+func (w *workflowLive) maskText(s string) string {
+	if w.mask == nil || s == "" {
+		return s
+	}
+	return w.mask(s)
 }
 
 // touch applies fn to a tracked step. It is the single place that takes
@@ -263,7 +277,7 @@ func (w *workflowLive) attach(bus *events.Bus) func() {
 				} else {
 					s.State = liveStepFailed
 				}
-				s.Attempt, s.Err = e.Attempt, e.Err
+				s.Attempt, s.Err = e.Attempt, w.maskText(e.Err)
 				s.DurationMS = float64(e.Duration) / float64(time.Millisecond)
 			})
 			return nil
@@ -285,7 +299,7 @@ func (w *workflowLive) attach(bus *events.Bus) func() {
 
 		events.OnTypeBus(bus, func(_ *events.Context, e events.WorkflowCompensationFailed) error {
 			w.touch(e.ExecutionID, e.Step, func(_ *liveExecution, s *liveStep) {
-				s.State, s.Err = liveStepFailed, e.Err
+				s.State, s.Err = liveStepFailed, w.maskText(e.Err)
 			})
 			return nil
 		}).Unsubscribe,
@@ -301,6 +315,13 @@ func (w *workflowLive) attach(bus *events.Bus) func() {
 					}
 				}
 			})
+			// Rollback is the end of the execution. A failure that was rolled back
+			// successfully emits no WorkflowFailed - the engine reports it as
+			// compensated, and the only event it sends is this one - so without this
+			// nothing ever marked the execution finished: it stayed on the page as a
+			// run in progress, was never swept, and was only dropped when newer
+			// executions pushed it out of the table.
+			w.finish(e.ExecutionID)
 			return nil
 		}).Unsubscribe,
 

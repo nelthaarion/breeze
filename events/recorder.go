@@ -58,9 +58,17 @@ type recorder struct {
 	// event value by up to `cap` dispatches.
 	payloads atomic.Bool
 
-	// total counts every record offered, including those later evicted,
-	// so callers can tell how much history they have lost.
-	total atomic.Uint64
+	// total counts every record offered, including those later evicted or
+	// cleared. evicted counts the records overwritten because the buffer was
+	// full, which is the number a reader actually wants when asking how much
+	// history was lost: Total minus Size also counts what ClearHistory dropped.
+	//
+	// Both are guarded by mu and written in the same critical section as the
+	// entry itself. They used to be atomics bumped after the unlock, and a reader
+	// that took mu in between saw a Size one larger than Total: the diagnostic
+	// probe's `Total - Size` then wrapped to a number near 2^64.
+	total   uint64
+	evicted uint64
 }
 
 // newRecorder returns a disabled recorder with the given capacity.
@@ -99,9 +107,10 @@ func (r *recorder) push(rec Record) {
 	} else {
 		r.entries[r.head] = rec
 		r.head = (r.head + 1) % r.cap
+		r.evicted++
 	}
+	r.total++
 	r.mu.Unlock()
-	r.total.Add(1)
 }
 
 // history returns a copy of the buffer, oldest first.
@@ -132,14 +141,15 @@ func (r *recorder) clear() {
 // stats returns the recorder's occupancy.
 func (r *recorder) stats() RecorderStats {
 	r.mu.Lock()
-	count := r.count
+	count, total, evicted := r.count, r.total, r.evicted
 	r.mu.Unlock()
 	return RecorderStats{
 		Enabled:  r.enabled.Load(),
 		Payloads: r.payloads.Load(),
 		Size:     count,
 		Capacity: r.cap,
-		Total:    r.total.Load(),
+		Total:    total,
+		Evicted:  evicted,
 	}
 }
 
@@ -154,6 +164,11 @@ type RecorderStats struct {
 	// Capacity is the ring buffer's capacity.
 	Capacity int
 	// Total is the number of records ever written, including evicted
-	// ones. Total minus Size is the number of records lost to eviction.
+	// ones and ones discarded by ClearHistory.
 	Total uint64
+	// Evicted is the number of records that were overwritten because the
+	// buffer was full. It is not affected by ClearHistory, which is why it, and
+	// not Total minus Size, is the measure of history lost to a buffer that is
+	// too small.
+	Evicted uint64
 }

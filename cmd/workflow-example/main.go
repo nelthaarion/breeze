@@ -113,7 +113,10 @@ func orderWorkflow() *workflow.Definition {
 
 	// Emitting OrderCreated anywhere in the application starts this
 	// workflow, with the event as the payload.
-	workflow.OnType[OrderCreated](def)
+	// At most 50 order workflows may be in flight at once; further events are dropped and counted
+	// (triggers_dropped on the diagnostics page). The bound is an argument because only the author
+	// of the workflow knows how many is too many; 0 would mean unlimited.
+	workflow.OnType[OrderCreated](def, 50)
 	return def
 }
 
@@ -206,6 +209,7 @@ func main() {
 	// span; that is what draws the timeline. Sent to any other
 	// collector it would be recorded correctly and displayed nowhere.
 	engine := workflow.NewEngine(workflow.Config{
+		Store:     workflow.NewMemoryStore(1000), // keep the 1000 most recent finished executions; 0 = unlimited
 		Collector: coll.Observability(),
 	})
 

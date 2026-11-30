@@ -10,7 +10,7 @@ def := workflow.New("order-processing").
     Step("charge", ChargeCard, workflow.WithCompensation(RefundCard)).
     Step("ship", CreateShipment)
 
-engine := workflow.NewEngine()
+engine := workflow.NewEngine(workflow.Config{Store: workflow.NewMemoryStore(1000)})
 engine.Register(def)
 
 res, err := engine.Run(ctx, "order-processing", order)
@@ -116,14 +116,20 @@ emits `WorkflowCompensationFailed`, which is a page-someone event.
 
 `WithTimeout` bounds one attempt; `Definition.Timeout` bounds the whole
 execution. Both cancel through `ctx.Ctx`, so a step that respects its
-context stops promptly. Retry backoff is cancellable too — shutdown
-never waits out a 30-second delay.
+context stops promptly. Retry backoff is cancellable too: when the
+context ends, a step waiting between attempts stops waiting. A step
+queued behind `MaxWorkers` gives up when its context ends as well.
+
+`Engine.Shutdown` does not cancel executions that are running — it stops
+accepting new ones and waits for them, up to `ShutdownTimeout`. A step in
+the middle of a 30-second backoff therefore holds shutdown for up to that
+long; cancel the context you passed to `Run` if it has to stop sooner.
 
 ### Event triggers
 
 ```go
 def := workflow.New("welcome").Step("email", SendWelcomeEmail)
-workflow.OnType[UserRegistered](def)
+workflow.OnType[UserRegistered](def, 100) // at most 100 in flight; 0 = unlimited
 engine.Register(def)
 ```
 
@@ -138,8 +144,37 @@ n, err := engine.Resume(ctx) // continue what a crash interrupted
 ```
 
 `Resume` replays interrupted executions and **does not re-run steps
-that already completed**. `Store` is a nine-method interface with no
-driver or ORM behind it; `MemoryStore` is the default.
+that already completed**. An execution the engine is already running is
+skipped, so calling `Resume` while work is in flight — or twice — does
+not start a second copy. `Store` is a nine-method interface with no
+driver or ORM behind it; `NewMemoryStore(n)` is the in-memory one, and
+the engine will not start without a store: `Config.Store` is required.
+
+**A resumed execution has its payload and metadata.** They are persisted
+with it — the payload when the execution starts, the metadata (what steps
+`ctx.Set`) when a step completes, before that step is recorded as done — and
+`workflow.Payload[T](ctx)` decodes the payload into whatever type the step
+asks for. Metadata values come back in JSON's generic form (a number is a
+`float64`). A value the codec cannot encode, such as a channel, is not
+persisted and is reported through `Config.OnStoreError`.
+
+**What is persisted is persisted in the clear.** The payload is usually the
+event that started the workflow and metadata is whatever steps choose to
+share, so either can hold a token or a card number. Pass a
+`Config.PayloadCodec` that encrypts or redacts if the store should not see
+them; a codec that returns no bytes persists nothing.
+
+**The bounds are yours to choose.** `NewMemoryStore(n)` keeps the `n` most
+recently finished executions (steps and idempotency keys included) and forgets
+older ones, so a long-running process does not grow without bound; `0` keeps
+them all. There is no default, because a number picked for you is a decision
+nobody made. Executions that have not finished are never dropped. A durable
+store has its own retention policy.
+
+Store errors the engine cannot act on — a failed `UpdateWorkflow` or
+`SaveStep` — do not abort the execution, but they are no longer silent:
+they are counted (`store_errors` in the diagnostic probe) and passed to
+`Config.OnStoreError`.
 
 ### Idempotency
 
@@ -150,7 +185,17 @@ engine.Run(ctx, "order-processing", order,
 
 The second call with the same key returns the first execution's outcome
 instead of running again — which is what makes at-least-once event
-delivery safe.
+delivery safe. Two calls with the same key at the same moment run once:
+the one that arrives second gets the first's `ExecutionID` back (state
+`running`) rather than starting its own.
+
+Across several processes sharing one database, "once" is only as strong as
+the store. `CreateWorkflow` must refuse a second record for a key that is
+already held, by returning an error that wraps `ErrWorkflowAlreadyExist`;
+`MemoryStore` does, and the engine then returns the winner. A store that
+does not enforce it keeps the guarantee within one process. If the key
+lookup itself fails, the engine runs the workflow anyway — a duplicate is
+recoverable, a dropped execution is not — and counts the failure.
 
 ---
 
@@ -183,6 +228,13 @@ Design choices behind those numbers:
 - No lock is ever held while user code runs.
 - `MaxWorkers` bounds step concurrency across all executions, so a
   fan-out cannot spawn unbounded goroutines.
+- The last argument of `workflow.On` / `OnType` bounds how many executions
+  that trigger may have in flight. Each trigger runs on its own goroutine so
+  the emitter never waits; without a bound a burst of events outpacing the
+  workflow would grow the process until it died. Past the bound, triggers
+  are dropped and counted as `triggers_dropped` in the diagnostic probe. It
+  is required, not defaulted: `0` means unlimited, and picking a number is up
+  to whoever knows the workflow.
 
 ---
 
@@ -261,10 +313,12 @@ handler. If it only writes to your own database inside a transaction,
 you may not need one.
 
 **Respect the context.** A step that ignores `ctx.Ctx` cannot be
-cancelled or timed out; the engine can only stop waiting for it.
+cancelled or timed out: the engine calls it directly and has no way to
+stop it, so it waits for the step to return.
 
-**Keep payloads small.** The payload is carried for the whole
-execution and persisted. Pass an ID, not a 2 MB struct.
+**Keep payloads small.** The payload is carried in memory for the whole
+execution and persisted with it, so a 2 MB struct is written to the store
+and read back on every resume: pass an ID the steps can re-fetch from.
 
 ---
 

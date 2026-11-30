@@ -51,7 +51,7 @@ func generateListener(modulePath, name string, args []string) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "// %s handles the %s event.\n//\n", listener, event)
 	b.WriteString("// Returning an error marks the delivery as failed; whether that is retried\n")
-	b.WriteString("// depends on the bus configuration. Do not block here for long â€” a\n")
+	b.WriteString("// depends on the bus configuration. Do not block here for long - a\n")
 	b.WriteString("// synchronous bus runs this on the emitting goroutine.\n")
 	fmt.Fprintf(&b, "func %s(ctx *evt.Context, e events.%s) error {\n", listener, event)
 	fmt.Fprintf(&b, "\tlog.Printf(\"%s: %%+v\", e)\n", event)
@@ -81,10 +81,10 @@ func generateListener(modulePath, name string, args []string) error {
 	eventFile := filepath.Join("events", fileSlug(event)+".go")
 	if _, err := os.Stat(eventFile); err != nil {
 		notes = append(notes,
-			fmt.Sprintf("%s does not exist yet â€” run `breeze generate event %s` or this will not compile.", eventFile, event))
+			fmt.Sprintf("%s does not exist yet - run `breeze generate event %s` or this will not compile.", eventFile, event))
 	}
 	if !hasBlock(featuresFileName, featureMarkerPrefix, "events") {
-		notes = append(notes, "Run `breeze add events` â€” the EventBus this needs is declared by that block.")
+		notes = append(notes, "Run `breeze add events` - the EventBus this needs is declared by that block.")
 	}
 	printNotes(notes)
 	return nil

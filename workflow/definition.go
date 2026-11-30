@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nelthaarion/breeze/v2/events"
+	"github.com/nelthaarion/breeze/v2/observability"
 )
 
 // StepFunc is the work a step performs. Returning an error fails the
@@ -129,9 +130,10 @@ type StepInfo struct {
 // a closure is what lets the engine wire a trigger it only knows
 // dynamically, with no reflection on the dispatch path.
 type trigger struct {
-	typ       reflect.Type
-	name      string
-	subscribe func(bus *events.Bus, start func(payload any)) func()
+	typ         reflect.Type
+	name        string
+	maxInFlight int // executions this trigger may have in flight at once; zero or less = unlimited
+	subscribe   func(bus *events.Bus, start func(payload any)) func()
 }
 
 // Definition describes a workflow: its steps, their order, and the
@@ -179,6 +181,7 @@ func (d *Definition) Step(name string, fn StepFunc, opts ...StepOption) *Definit
 // step is cancelled and the execution ends in [StateTimedOut].
 func (d *Definition) Timeout(t time.Duration) *Definition {
 	d.timeout = t
+	d.invalidate() // the timeout is validated, so a cached verdict is stale
 	return d
 }
 
@@ -218,6 +221,10 @@ func (d *Definition) StepNames() []string {
 }
 
 // Steps returns a read-only view of the steps, in declaration order.
+//
+// Step metadata is returned masked and copied: [WithMeta] promises that values
+// are masked before they leave the definition, and the view used to hand out the
+// step's own map, unmasked, for the caller to read secrets from — or write to.
 func (d *Definition) Steps() []StepInfo {
 	out := make([]StepInfo, 0, len(d.steps))
 	for _, s := range d.steps {
@@ -232,11 +239,21 @@ func (d *Definition) Steps() []StepInfo {
 			MaxAttempts:  attempts,
 			Compensating: s.compensate != nil,
 			Conditional:  s.cond != nil,
-			Meta:         s.meta,
+			Meta:         observability.MaskAttrs(s.meta),
 			Index:        s.index,
 		})
 	}
 	return out
+}
+
+// stepNamed returns the step with the given name, or nil.
+func (d *Definition) stepNamed(name string) *Step {
+	for _, s := range d.steps {
+		if s.name == name {
+			return s
+		}
+	}
+	return nil
 }
 
 // policyFor returns the retry policy governing a step: its own when it
@@ -262,20 +279,31 @@ func (d *Definition) invalidate() {
 // solves the same way:
 //
 //	def := workflow.New("welcome").Step("email", SendWelcomeEmail)
-//	workflow.On(def, UserRegistered{})
+//	workflow.On(def, UserRegistered{}, 100) // at most 100 executions of this in flight
 //
 // The emitted value becomes the execution's payload, readable with
 // [Payload].
-func On[T any](d *Definition, sample T) *Definition {
-	return OnType[T](d)
+//
+// maxInFlight is required, and is the most executions this trigger may have in
+// flight at once. A trigger starts its execution on a goroutine of its own so the
+// emitter never waits, which also means nothing slows the emitter down when events
+// arrive faster than the workflow finishes: without a bound every event adds a
+// goroutine, a store record and a payload until the process runs out of memory.
+// Beyond the bound further events are dropped, before anything is allocated for
+// them, and counted as triggers_dropped in the diagnostic probe. Zero (or less)
+// means unlimited. It is an argument, not a default, because how many is too many
+// depends on the workflow and nobody but its author can say.
+func On[T any](d *Definition, sample T, maxInFlight int) *Definition {
+	return OnType[T](d, maxInFlight)
 }
 
 // OnType is [On] with the event type given explicitly.
-func OnType[T any](d *Definition) *Definition {
+func OnType[T any](d *Definition, maxInFlight int) *Definition {
 	typ := reflect.TypeOf((*T)(nil)).Elem()
 	d.trig = &trigger{
-		typ:  typ,
-		name: events.GetName[T](),
+		typ:         typ,
+		name:        events.GetName[T](),
+		maxInFlight: maxInFlight,
 		subscribe: func(bus *events.Bus, start func(payload any)) func() {
 			sub := events.OnTypeBus[T](bus, func(_ *events.Context, e T) error {
 				start(e)
@@ -312,6 +340,13 @@ func (d *Definition) validate() error {
 	}
 	if len(d.steps) == 0 {
 		return d.fail("", ErrNoSteps)
+	}
+	// A negative workflow timeout was accepted and then handed to
+	// context.WithTimeout, which treats it as already expired: every execution
+	// ended in StateTimedOut before its first step. The per-step and
+	// compensation timeouts were already checked; this one was missed.
+	if d.timeout < 0 {
+		return d.fail("", fmt.Errorf("%w: negative timeout", ErrInvalidWorkflow))
 	}
 
 	byName := make(map[string]*Step, len(d.steps))

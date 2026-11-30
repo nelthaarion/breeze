@@ -34,7 +34,7 @@ type faultyStore struct {
 
 func newFaultyStore(failOn string, err error) *faultyStore {
 	return &faultyStore{
-		MemoryStore: NewMemoryStore(),
+		MemoryStore: NewMemoryStore(0),
 		failOn:      failOn,
 		failWith:    err,
 		calls:       map[string]int{},
@@ -160,7 +160,7 @@ func TestResumePropagatesStoreFailure(t *testing.T) {
 func TestResumeIgnoresUnregisteredWorkflows(t *testing.T) {
 	// An execution whose definition no longer exists must not be
 	// resurrected, or removing a workflow would be impossible.
-	store := NewMemoryStore()
+	store := NewMemoryStore(0)
 	if err := store.CreateWorkflow(context.Background(), WorkflowRecord{
 		ExecutionID: "orphan-1",
 		Workflow:    "deleted-workflow",
@@ -180,7 +180,7 @@ func TestResumeIgnoresUnregisteredWorkflows(t *testing.T) {
 }
 
 func TestResumeRejectedAfterShutdown(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 	if err := engine.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestIdempotencyLookupFailureStillRuns(t *testing.T) {
 // --- run options ---
 
 func TestRunOptionsReachTheContext(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 
 	var (
 		gotExecID string
@@ -257,7 +257,7 @@ func TestRunOptionsReachTheContext(t *testing.T) {
 }
 
 func TestContextAccessors(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 
 	type order struct{ ID int }
 	var checked bool
@@ -340,7 +340,7 @@ func TestPayloadOnNil(t *testing.T) {
 // --- introspection ---
 
 func TestEngineIntrospection(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 	def := New("wf").Version(3).
 		Step("a", func(*Context) error { return nil }).
 		Step("b", func(*Context) error { return nil },
@@ -390,7 +390,7 @@ func TestEngineIntrospection(t *testing.T) {
 }
 
 func TestRegisterRejectsNilAndClosedEngine(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 	if err := engine.Register(nil); !errors.Is(err, ErrInvalidWorkflow) {
 		t.Errorf("Register(nil) = %v, want ErrInvalidWorkflow", err)
 	}
@@ -404,7 +404,7 @@ func TestRegisterRejectsNilAndClosedEngine(t *testing.T) {
 }
 
 func TestRunUnknownWorkflow(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 	if _, err := engine.Run(context.Background(), "nope", nil); !errors.Is(err, ErrWorkflowNotFound) {
 		t.Errorf("err = %v, want ErrWorkflowNotFound", err)
 	}
@@ -548,7 +548,7 @@ func TestStateStringAndTerminal(t *testing.T) {
 
 func TestMemoryStoreCRUD(t *testing.T) {
 	ctx := context.Background()
-	s := NewMemoryStore()
+	s := NewMemoryStore(0)
 
 	rec := WorkflowRecord{ExecutionID: "e1", Workflow: "wf", State: StateRunning}
 	if err := s.CreateWorkflow(ctx, rec); err != nil {
@@ -633,7 +633,7 @@ func TestMemoryStoreIsolatesRecords(t *testing.T) {
 	// Records are returned by value with their maps copied, so a caller
 	// cannot reach back into stored state.
 	ctx := context.Background()
-	s := NewMemoryStore()
+	s := NewMemoryStore(0)
 	if err := s.CreateWorkflow(ctx, WorkflowRecord{
 		ExecutionID: "e1", Workflow: "wf", State: StateRunning,
 	}); err != nil {
@@ -652,7 +652,7 @@ func TestMemoryStoreIsolatesRecords(t *testing.T) {
 
 func TestPendingWorkflowsExcludesTerminal(t *testing.T) {
 	ctx := context.Background()
-	s := NewMemoryStore()
+	s := NewMemoryStore(0)
 	seed := []struct {
 		id    string
 		state State
@@ -690,7 +690,7 @@ func TestFindByIdempotencyKeyScopedToWorkflow(t *testing.T) {
 	// The same key under two workflows must not collide, or one
 	// workflow's key would suppress another's execution.
 	ctx := context.Background()
-	s := NewMemoryStore()
+	s := NewMemoryStore(0)
 	if err := s.CreateWorkflow(ctx, WorkflowRecord{
 		ExecutionID: "e1", Workflow: "a", IdempotencyKey: "k",
 	}); err != nil {
@@ -761,7 +761,7 @@ func TestPlanIsCachedAndInvalidated(t *testing.T) {
 
 func TestPublishSignalCarriesExecutionDetail(t *testing.T) {
 	col := observability.NewCollector(observability.Config{Capacity: 16})
-	engine := NewEngine(Config{Bus: events.New(), Collector: col})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), Collector: col})
 
 	def := New("billing").Version(2).
 		Step("a", func(*Context) error { return nil }).
@@ -810,7 +810,7 @@ func TestPublishSignalCarriesExecutionDetail(t *testing.T) {
 
 func TestSignalRecordsFailedStep(t *testing.T) {
 	col := observability.NewCollector(observability.Config{Capacity: 16})
-	engine := NewEngine(Config{Bus: events.New(), Collector: col})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), Collector: col})
 
 	def := New("wf").
 		Step("ok", func(*Context) error { return nil }).
@@ -842,7 +842,8 @@ func TestDisableObservabilityPublishesNothing(t *testing.T) {
 	// DisableObservability must win even when a collector is supplied,
 	// otherwise "off" would depend on how the config was written.
 	engine := NewEngine(Config{
-		Bus: events.New(), Collector: col, DisableObservability: true,
+		Store: NewMemoryStore(0),
+		Bus:   events.New(), Collector: col, DisableObservability: true,
 	})
 	def := New("wf").Step("s", func(*Context) error { return nil })
 	if err := engine.Register(def); err != nil {
@@ -859,7 +860,7 @@ func TestDisableObservabilityPublishesNothing(t *testing.T) {
 // --- compensation retries ---
 
 func TestCompensationRetriesThenGivesUp(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 
 	var attempts int
 	def := New("wf").
@@ -891,7 +892,7 @@ func TestCompensationRetriesThenGivesUp(t *testing.T) {
 func TestCompensationContinuesAfterOneFails(t *testing.T) {
 	// One failing rollback must not abandon the others: the remaining
 	// side effects still need undoing.
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 
 	var firstRan bool
 	def := New("wf").
@@ -917,7 +918,7 @@ func TestCompensationContinuesAfterOneFails(t *testing.T) {
 func TestCompensationRunsAfterCancellation(t *testing.T) {
 	// Rollback runs on a detached context, so a cancelled execution
 	// still cleans up. Without that, cancelling leaks side effects.
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var compensated bool
@@ -958,7 +959,7 @@ func TestCompensationRunsAfterCancellation(t *testing.T) {
 // --- timeouts ---
 
 func TestWorkflowTimeoutIsReportedAsSuch(t *testing.T) {
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 	def := New("wf").Timeout(20*time.Millisecond).
 		Step("slow", func(c *Context) error {
 			<-c.Done()
@@ -980,7 +981,7 @@ func TestWorkflowTimeoutIsReportedAsSuch(t *testing.T) {
 func TestRetryWaitIsInterruptedByCancellation(t *testing.T) {
 	// A shutdown must not have to outlast a backoff, so the wait
 	// between attempts is cancellable.
-	engine := NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	engine := NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 	ctx, cancel := context.WithCancel(context.Background())
 
 	def := New("wf").Step("flaky", func(*Context) error {

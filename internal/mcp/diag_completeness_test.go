@@ -184,7 +184,7 @@ func wireEverySubsystem(t *testing.T) {
 	// The subsystems with their own constructors.
 	events.New()
 	observability.NewCollector(observability.Config{})
-	workflow.NewEngine()
+	workflow.NewEngine(workflow.Config{Store: workflow.NewMemoryStore(0)})
 	fleet.New(fleet.TracerConfig{})
 	rpc.NewServer(rpc.NewRegistry())
 	migrate.New(nil, nil)

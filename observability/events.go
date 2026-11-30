@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -223,7 +224,12 @@ func spanFrom(l events.ListenerOutcome) Span {
 }
 
 // isStop reports whether err is the bus's propagation-stop sentinel.
-func isStop(err error) bool { return err == events.Stop }
+//
+// errors.Is, not ==, because that is how the bus itself decides: a listener that
+// returns fmt.Errorf("guard: %w", events.Stop) stops the dispatch and is not
+// counted as a failure there. Comparing with == made the dashboard disagree — the
+// same listener showed up as failed, with the wrapped text as its error.
+func isStop(err error) bool { return errors.Is(err, events.Stop) }
 
 // AttachEvents wires the given bus to the collector and returns the
 // function that detaches it.
@@ -233,10 +239,19 @@ func isStop(err error) bool { return err == events.Stop }
 //
 //	detach := observability.AttachEvents(events.Default, col)
 //	defer detach()
+//
+// The detach function removes this observer only. If something else has been
+// attached to the bus since — a second dashboard, a test — it is left alone;
+// detaching used to clear whatever was attached at that moment, so one
+// component shutting down silently switched off another. A nil bus attaches
+// nothing and returns a function that does nothing.
 func AttachEvents(bus *events.Bus, col *Collector) (detach func()) {
+	if bus == nil {
+		return func() {}
+	}
 	obs := NewEventObserver(col)
 	bus.SetObserver(obs)
-	return func() { bus.SetObserver(nil) }
+	return func() { bus.DetachObserver(obs) }
 }
 
 // AttachEventsWithPayload is [AttachEvents] plus event payload capture.
@@ -245,7 +260,10 @@ func AttachEvents(bus *events.Bus, col *Collector) (detach func()) {
 // live reference, so a captured event cannot pin application objects in
 // memory. It costs one interface boxing per dispatch.
 func AttachEventsWithPayload(bus *events.Bus, col *Collector) (detach func()) {
+	if bus == nil {
+		return func() {}
+	}
 	obs := NewEventObserver(col)
 	bus.SetObserverWithPayload(obs)
-	return func() { bus.SetObserver(nil) }
+	return func() { bus.DetachObserver(obs) }
 }

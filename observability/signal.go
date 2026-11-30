@@ -173,10 +173,10 @@ type Span struct {
 // while a false negative writes a credential into a ring buffer that the
 // dashboard will happily render.
 var sensitiveTokens = []string{
-	"password", "passwd", "secret", "token", "authorization", "auth",
+	"password", "passwd", "pwd", "passphrase", "secret", "token", "authorization", "auth",
 	"cookie", "session", "credential", "apikey", "api_key", "private",
 	"signature", "csrf", "bearer", "refresh", "access_key", "client_secret",
-	"salt", "hash", "otp", "pin",
+	"salt", "hash", "otp", "pin", "ssn", "cvv", "cvc", "iban",
 }
 
 // maskedValue replaces every secret, regardless of its original length,
@@ -184,8 +184,18 @@ var sensitiveTokens = []string{
 const maskedValue = "[REDACTED]"
 
 // IsSensitive reports whether an attribute key names a secret.
+//
+// A name that ends in "key" is sensitive as well — EncryptionKey, signing_key,
+// X-Api-Key, or just Key. The substring list above cannot say that without also
+// matching "keyboard" and "keyword", but the end of the name is where the word
+// that says what the value is sits. The dashboard documents "key" among the field
+// names it redacts from captured payloads, and until this rule only the
+// api_key / access_key spellings were.
 func IsSensitive(key string) bool {
 	k := strings.ToLower(key)
+	if strings.HasSuffix(k, "key") {
+		return true
+	}
 	for _, t := range sensitiveTokens {
 		if strings.Contains(k, t) {
 			return true

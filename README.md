@@ -496,7 +496,7 @@ def := workflow.New("order-processing").
 	Step("charge", ChargeCard, workflow.WithCompensation(RefundCard)).
 	Step("ship", CreateShipment)
 
-engine := workflow.NewEngine()
+engine := workflow.NewEngine(workflow.Config{Store: workflow.NewMemoryStore(1000)})
 engine.Register(def)
 
 res, err := engine.Run(ctx, "order-processing", order)

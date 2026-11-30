@@ -13,7 +13,7 @@
 //		Step("charge-payment", ChargePayment).
 //		Step("create-shipment", CreateShipment)
 //
-//	engine := workflow.NewEngine()
+//	engine := workflow.NewEngine(workflow.Config{Store: workflow.NewMemoryStore(1000)})
 //	engine.Register(def)
 //	res, err := engine.Run(ctx, "order-processing", order)
 //

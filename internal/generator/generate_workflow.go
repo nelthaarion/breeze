@@ -142,7 +142,7 @@ func generateWorkflow(modulePath, name string, args []string) error {
 		fmt.Sprintf("Import as:    \"%s/workflows\"", modulePath),
 	}
 	if !hasBlock(featuresFileName, featureMarkerPrefix, "workflow") {
-		notes = append(notes, "Run `breeze add workflow` â€” the WorkflowEngine this needs is declared by that block.")
+		notes = append(notes, "Run `breeze add workflow` - the WorkflowEngine this needs is declared by that block.")
 	}
 	printNotes(notes)
 	return nil
@@ -162,10 +162,10 @@ func parseDurationFlag(flagName, value string) (string, error) {
 	}
 	d, err := time.ParseDuration(value)
 	if err != nil {
-		return "", fmt.Errorf("invalid %s %q â€” expected a Go duration such as 30s, 5m, or 1h", flagName, value)
+		return "", fmt.Errorf("invalid %s %q - expected a Go duration such as 30s, 5m, or 1h", flagName, value)
 	}
 	if d <= 0 {
-		return "", fmt.Errorf("invalid %s %q â€” must be positive", flagName, value)
+		return "", fmt.Errorf("invalid %s %q - must be positive", flagName, value)
 	}
 	return goDurationExpr(d), nil
 }

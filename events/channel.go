@@ -87,7 +87,13 @@ func (c *channel[T]) remove(id uint64) bool {
 		// Order within master does not matter — publishLocked sorts the
 		// snapshot — so delete by shifting the tail down. The slice is
 		// small and this keeps the master free of nil holes.
-		c.master = append(c.master[:i], c.master[i+1:]...)
+		//
+		// slices.Delete rather than append(s[:i], s[i+1:]...): the latter leaves
+		// the old last element in the backing array past the new length, so the
+		// listener that was just unsubscribed — and everything its closure
+		// captured — stayed reachable until a later registration happened to
+		// overwrite that slot. removeIDs and pruneFired already zero their tail.
+		c.master = slices.Delete(c.master, i, i+1)
 		c.publishLocked()
 		return true
 	}

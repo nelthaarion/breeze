@@ -85,11 +85,18 @@ func (s State) Terminal() bool {
 // legality of a transition is a design decision worth reading at a
 // glance: a reviewer can see immediately that nothing leaves a terminal
 // state, and that compensation is reachable only from a failure.
+//
+// Compensating may end in StateTimedOut as well as Failed and Cancelled: an
+// execution that ran out of time is rolled back like any other failure, and when
+// that rollback does not finish cleanly the execution has to be recorded as what
+// it was. With the edge missing, the engine's attempt to persist that final state
+// was refused, and the record stayed in StateCompensating — not terminal, so
+// Resume found it again and ran the whole workflow over.
 var transitions = map[State][]State{
 	StatePending:      {StateRunning, StateCancelled, StateTimedOut, StateFailed},
 	StateRunning:      {StateWaiting, StateCompleted, StateFailed, StateCancelled, StateCompensating, StateTimedOut},
 	StateWaiting:      {StateRunning, StateFailed, StateCancelled, StateCompensating, StateTimedOut},
-	StateCompensating: {StateCompensated, StateFailed, StateCancelled},
+	StateCompensating: {StateCompensated, StateFailed, StateCancelled, StateTimedOut},
 	StateCompleted:    nil,
 	StateFailed:       nil,
 	StateCancelled:    nil,

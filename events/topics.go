@@ -196,6 +196,18 @@ func PublishAsyncBus(b *Bus, topic string, payload []byte, meta Meta) error {
 	if topic == "" {
 		return ErrEmptyTopic
 	}
+	// With no subscriber on the bus EmitAsyncBus returns without scheduling
+	// anything, so copying the payload and cloning the metadata first is pure
+	// waste — and a telemetry exporter publishing through the in-memory backend
+	// on a process with no aggregator paid it, with a payload that can be
+	// megabytes, on every export. The closed check stays, because that is the one
+	// error EmitAsyncBus reports.
+	if !Has[RawMessage](b) {
+		if b.closed.Load() {
+			return ErrBusClosed
+		}
+		return nil
+	}
 	var buf []byte
 	if payload != nil {
 		buf = make([]byte, len(payload))

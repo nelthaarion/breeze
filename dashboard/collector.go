@@ -145,6 +145,9 @@ type Collector struct {
 	eventBus *events.Bus
 	eventCol *observability.Collector
 	querySub *events.Subscription[events.DatabaseQuery]
+	// eventsDetach undoes the attach that is current, so a second attach can
+	// replace it instead of stacking on top of it. See attachEvents.
+	eventsDetach func()
 
 	// wfLive tracks workflow executions that are still running. The
 	// event ring buffer only ever holds finished executions, so live

@@ -12,7 +12,7 @@ import (
 // benchEngine isolates the benchmark from the process-wide bus and
 // collector so the numbers measure the engine, not the observers.
 func benchEngine() *Engine {
-	return NewEngine(Config{Bus: events.New(), DisableObservability: true})
+	return NewEngine(Config{Store: NewMemoryStore(0), Bus: events.New(), DisableObservability: true})
 }
 
 func noopStep(*Context) error { return nil }

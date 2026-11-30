@@ -54,7 +54,7 @@ func emitCtx[T any](b *Bus, stdctx context.Context, event T) error {
 	// One atomic load per dispatch. When nothing is attached this is the
 	// only cost the observability layer imposes, and obs is threaded
 	// through the rest of the dispatch so no further loads are needed.
-	obs := b.observer()
+	obs, obsPayload := b.observer()
 
 	e := b.lookup(typeKey[T]())
 	if e == nil {
@@ -109,7 +109,7 @@ func emitCtx[T any](b *Bus, stdctx context.Context, event T) error {
 	// The payload is boxed into an interface only when something will read it.
 	// Passing `event` unconditionally allocated on every dispatch to hand a
 	// value to two branches that were almost always disabled.
-	b.finish(e, ctx, elapsed, start, ran, stopped, err, payloadFor(b, event), false, obs)
+	b.finish(e, ctx, elapsed, start, ran, stopped, err, payloadFor(b, event, obsPayload), false, obs, obsPayload)
 	return err
 }
 
@@ -117,17 +117,21 @@ func emitCtx[T any](b *Bus, stdctx context.Context, event T) error {
 //
 // Boxing a generic T into an interface allocates whenever T does not fit in a
 // pointer word, and the recorder and observer are the only readers. Both are
-// off by default and both are gated by an atomic flag, so the check is two
-// atomic loads against an allocation the dispatch would otherwise pay on every
-// emit and immediately discard.
+// off by default and both are gated by a flag, so the check is a couple of atomic
+// loads against an allocation the dispatch would otherwise pay on every emit and
+// immediately discard.
+//
+// observerWantsPayload is the answer the dispatch got when it loaded its observer
+// — not a fresh read — so the decision to box is made about the same observer
+// that is later notified.
 //
 // It is a free function rather than a method because Go does not permit type
 // parameters on methods.
-func payloadFor[T any](b *Bus, event T) any {
+func payloadFor[T any](b *Bus, event T, observerWantsPayload bool) any {
 	if b.recorder.isEnabled() && b.recorder.wantsPayload() {
 		return event
 	}
-	if b.obsPayload.Load() && b.obs.Load() != nil {
+	if observerWantsPayload {
 		return event
 	}
 	return nil
@@ -316,7 +320,7 @@ func invokeListener[T any](b *Bus, e *entry, ctx *Context, l *listener[T], event
 // For an async dispatch only the scheduling is finished here; its listeners
 // count themselves as they run (see runAsyncListener), so adding ran and
 // stopped here as well would count every invocation twice.
-func (b *Bus) finish(e *entry, ctx *Context, d time.Duration, start time.Time, ran int, stopped bool, err error, payload any, async bool, obs Observer) {
+func (b *Bus) finish(e *entry, ctx *Context, d time.Duration, start time.Time, ran int, stopped bool, err error, payload any, async bool, obs Observer, obsPayload bool) {
 	if b.cfg.Metrics {
 		e.stats.observe(d, start)
 		if !async {
@@ -359,7 +363,7 @@ func (b *Bus) finish(e *entry, ctx *Context, d time.Duration, start time.Time, r
 			RequestID:         ctx.RequestID,
 			Async:             async,
 		}
-		if b.obsPayload.Load() {
+		if obsPayload {
 			res.Payload = payload
 		}
 		b.notifyEnd(obs, res)
@@ -425,7 +429,7 @@ func emitAsync[T any](b *Bus, stdctx context.Context, event T, wg *sync.WaitGrou
 	ctx.pooled = false
 	start := ctx.Time
 
-	obs := b.observer()
+	obs, obsPayload := b.observer()
 	if obs != nil {
 		b.notifyStart(obs, DispatchInfo{
 			EventID:       ctx.EventID,
@@ -494,7 +498,7 @@ func emitAsync[T any](b *Bus, stdctx context.Context, event T, wg *sync.WaitGrou
 
 	// Duration here measures scheduling, not execution; the Record's
 	// Async flag tells consumers how to read it.
-	b.finish(e, ctx, time.Since(start), start, scheduled, ctx.Cancelled(), nil, payloadFor(b, event), true, obs)
+	b.finish(e, ctx, time.Since(start), start, scheduled, ctx.Cancelled(), nil, payloadFor(b, event, obsPayload), true, obs, obsPayload)
 	return nil
 }
 
@@ -539,6 +543,30 @@ func (b *Bus) reportPanic(e *entry, event, listener string, r any) *PanicError {
 // schedule runs task according to the configured async mode. It reports
 // whether the task was accepted.
 func (b *Bus) schedule(task func()) bool {
+	// Config.MaxAsync: the slot is held from here until the task has finished, so
+	// queued work counts as well as running work. It is taken before the pool or a
+	// goroutine is involved, which is what makes the cap hard.
+	if b.asyncSlots != nil {
+		if !b.takeAsyncSlot() {
+			return false
+		}
+		inner := task
+		task = func() {
+			defer func() { <-b.asyncSlots }()
+			inner()
+		}
+		if !b.dispatchTask(task) {
+			<-b.asyncSlots // the wrapped task will never run to give it back
+			return false
+		}
+		return true
+	}
+	return b.dispatchTask(task)
+}
+
+// dispatchTask hands task to the pool or to a goroutine of its own, according to
+// the configured async mode.
+func (b *Bus) dispatchTask(task func()) bool {
 	if b.cfg.Async == AsyncWorkerPool {
 		p := b.workers()
 		if p == nil { // bus closed: refuse rather than start a pool nobody will stop
@@ -548,6 +576,48 @@ func (b *Bus) schedule(task func()) bool {
 	}
 	go task()
 	return true
+}
+
+// takeAsyncSlot takes one of the Config.MaxAsync slots, or refuses according to
+// Config.AsyncOverflow: OverflowBlock waits for one (and gives up if the bus is
+// closed), anything else drops the invocation and counts it.
+func (b *Bus) takeAsyncSlot() bool {
+	select {
+	case b.asyncSlots <- struct{}{}:
+		return true
+	default:
+	}
+	if b.cfg.AsyncOverflow == OverflowBlock {
+		select {
+		case b.asyncSlots <- struct{}{}:
+			return true
+		case <-b.closing:
+			return false
+		}
+	}
+	b.asyncDropped.Add(1)
+	return false
+}
+
+// AsyncStats is a point-in-time snapshot of the cap on in-flight async
+// invocations ([Config.MaxAsync]).
+type AsyncStats struct {
+	// Limit is Config.MaxAsync; zero means unlimited, in which case InFlight is
+	// not tracked and stays zero.
+	Limit int
+	// InFlight is the number of async invocations holding a slot right now.
+	InFlight int
+	// Dropped is the number of invocations refused because every slot was taken.
+	Dropped uint64
+}
+
+// AsyncStats returns the state of the Config.MaxAsync cap.
+func (b *Bus) AsyncStats() AsyncStats {
+	return AsyncStats{
+		Limit:    b.cfg.MaxAsync,
+		InFlight: len(b.asyncSlots),
+		Dropped:  b.asyncDropped.Load(),
+	}
 }
 
 // runAsyncListener invokes one listener on its own goroutine, with panic

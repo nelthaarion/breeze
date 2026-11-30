@@ -4,7 +4,18 @@ import "time"
 
 // This file declares the events Breeze subsystems publish. They are
 // ordinary structs, so an application listens to them exactly as it would
-// its own events:
+// its own events.
+//
+// Declared is not the same as emitted. The server publishes the Application*
+// lifecycle events, the workflow engine publishes Workflow*, and the dashboard
+// publishes DatabaseQuery. The remaining groups — Request*, Route*, the
+// authentication, OAuth2, plugin, WebSocket, scheduler and configuration events
+// — are published by the subsystem that owns them, and nothing in the core is
+// that subsystem. In particular the core does not emit the per-request events,
+// because doing so would add work to every request; publish them from a
+// middleware if an application wants them.
+//
+// Listening to one looks like any other subscription:
 //
 //	events.On(events.RequestFinished{}, func(ctx *events.Context, e events.RequestFinished) error {
 //		metrics.Observe(e.Route, e.Duration, e.Status)
@@ -41,8 +52,10 @@ type ApplicationStarted struct {
 // before connections are drained. It is the hook for flushing buffers and
 // closing external resources.
 type ApplicationStopping struct {
-	// Reason describes what triggered the shutdown, e.g. "signal:
-	// SIGTERM".
+	// Reason describes what triggered the shutdown. The server reports
+	// "Stop called", which is all it can see: it does not handle signals, so
+	// an application that wants the cause recorded should say so in its own
+	// event.
 	Reason string
 	Time   time.Time
 }

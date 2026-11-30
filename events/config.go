@@ -53,8 +53,9 @@ const (
 
 	// OverflowSpawn runs the listener in a fresh goroutine when the queue
 	// is full. Emit never blocks, at the cost of unbounded goroutines
-	// under sustained overload. This is the default: dropping a framework
-	// event silently is worse than briefly exceeding the worker budget.
+	// under sustained overload (bound them with [Config.MaxAsync]). This is
+	// the default: dropping a framework event silently is worse than
+	// briefly exceeding the worker budget.
 	OverflowSpawn
 
 	// OverflowDrop discards the listener invocation and increments the
@@ -161,6 +162,24 @@ type Config struct {
 	// full. Defaults to [OverflowSpawn].
 	AsyncOverflow OverflowPolicy
 
+	// MaxAsync is the largest number of async listener invocations that may
+	// be in flight on the bus at once — queued or running, whichever async
+	// mode is in use. Zero (the default) or less means unlimited.
+	//
+	// Without it nothing bounds async work: [AsyncGoroutine] starts a goroutine per
+	// invocation and [OverflowSpawn], the default overflow policy, starts one for
+	// every task the pool queue cannot hold, so emitters that outrun slow listeners
+	// — an event per request, say — grow the process until it is killed. MaxAsync is
+	// the one hard ceiling.
+	//
+	// At the ceiling a new invocation is refused according to [AsyncOverflow]:
+	// [OverflowBlock] makes the emitter wait for a slot (and wakes it if the bus is
+	// closed); any other policy drops the invocation and counts it ([Bus.AsyncStats]).
+	// [OverflowSpawn] exists to exceed the pool's queue and so cannot exceed this:
+	// here it drops. A dropped once-listener is not consumed and can fire on a later
+	// emit.
+	MaxAsync int
+
 	// Metrics enables per-event statistics collection. Defaults to true.
 	// Disable it via DisableMetrics; the counters cost two atomic adds
 	// and a duration store per dispatch.
@@ -207,6 +226,9 @@ func (c Config) normalize() Config {
 	}
 	if c.RecorderSize <= 0 {
 		c.RecorderSize = DefaultRecorderSize
+	}
+	if c.MaxAsync < 0 {
+		c.MaxAsync = 0
 	}
 	if c.OnPanic == nil {
 		c.OnPanic = defaultPanicHandler

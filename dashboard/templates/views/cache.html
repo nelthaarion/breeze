@@ -1,11 +1,14 @@
 {{define "content"}}
+<div id="aurora-cache-summary" class="kgrid"></div><details class="raw-metrics"><summary>All cache counters &amp; clear controls</summary>
 <div class="cards" id="cache-cards"></div>
 <div style="display:flex;gap:10px;margin-bottom:16px">
   <button class="danger" id="cache-clear">Clear Cache</button>
   <input id="cache-prefix" placeholder="Prefix (optional)" style="max-width:240px">
   <button id="cache-clear-prefix">Clear Prefix</button>
 </div>
+</details><div class="cgrid">
 <div class="chart-card"><div class="head"><h3>Hit Ratio Over Time</h3></div><canvas id="chart-cache" style="width:100%;height:200px;display:block"></canvas></div>
+<div class="panel chart"><h4>Lookups + misses · cumulative</h4><canvas id="aurora-cache-activity"></canvas></div></div><div class="panel"><div class="phead"><h3>Keys (sample)</h3></div><div class="empty">This backend does not expose individual cache keys. No sample keys are fabricated.</div></div>
 <script data-spa-run="always">
 window.__breezeDashPage='cache';
 if(window.BreezeDash) { window.BreezeDash.initPage('cache'); window.__breezeDashPage=null; }

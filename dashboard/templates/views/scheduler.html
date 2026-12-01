@@ -1,4 +1,5 @@
 {{define "content"}}
+<div id="aurora-scheduler-stats" class="kgrid"></div>
 <div class="table-wrap">
   <div class="table-head"><h3>Scheduled Tasks (<span id="task-count">0</span>)</h3></div>
   <div class="table-scroll">
@@ -8,6 +9,7 @@
     </table>
   </div>
 </div>
+<div class="panel chart"><h4>Executions · cumulative registered runs</h4><canvas id="aurora-scheduler-exec"></canvas><p class="footnote">Tasks appear when the application calls Collector.RegisterTask / UpdateTask. No simulated cron entries are inserted.</p></div>
 <script data-spa-run="always">
 window.__breezeDashPage='scheduler';
 if(window.BreezeDash) { window.BreezeDash.initPage('scheduler'); window.__breezeDashPage=null; }

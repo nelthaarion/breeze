@@ -2,6 +2,7 @@
 <div class="cards" id="health-cards" style="margin-bottom:16px"></div>
 <div class="health-grid" id="health-grid"></div>
 <div style="margin-top:14px"><button id="health-refresh">Re-run checks</button></div>
+<div class="panel chart"><h4>Check status · this browser</h4><canvas id="aurora-health-history"></canvas><p class="footnote">Current process checks only; history begins when this page opens.</p></div>
 <script data-spa-run="always">
 window.__breezeDashPage='health';
 if(window.BreezeDash) { window.BreezeDash.initPage('health'); window.__breezeDashPage=null; }

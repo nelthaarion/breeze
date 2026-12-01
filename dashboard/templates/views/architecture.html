@@ -1,4 +1,7 @@
 {{define "content"}}
+<div class="kgrid" id="aurora-arch-summary"></div>
+<div class="panel"><div class="phead"><h3>Subsystem graph · registered process connections</h3></div><div class="tl-body"><div id="aurora-modules" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px"></div><div style="overflow:auto"><table><thead><tr><th>ID</th><th>Name</th><th>Type</th><th>Driver</th><th>Status</th><th>Message</th></tr></thead><tbody id="aurora-connections"></tbody></table></div></div></div>
+<details class="raw-metrics"><summary>Interactive connection graph &amp; details</summary>
 <div class="arch-summary" id="arch-summary"></div>
 <div class="arch-toolbar">
   <button id="arch-zoom-in" title="Zoom in">+</button>
@@ -13,6 +16,7 @@
   </div>
 </div>
 <div class="arch-cards" id="arch-cards"></div>
+</details>
 <script data-spa-run="always">
 window.__breezeDashPage='architecture';
 if(window.BreezeDash) { window.BreezeDash.initPage('architecture'); window.__breezeDashPage=null; }

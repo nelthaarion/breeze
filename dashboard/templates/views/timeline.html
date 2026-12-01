@@ -1,4 +1,8 @@
 {{define "content"}}
+<div class="cgrid aurora-timeline">
+  <div class="panel"><div class="phead"><h3>Request timeline · <span id="aurora-tl-name">waiting for a request</span></h3><span class="sp"><span class="badge b-green" id="aurora-tl-duration">—</span><button type="button" id="aurora-tl-sample">↻ Sample another</button></span></div><div class="tl-body"><div class="tl" id="aurora-tl-steps"><div class="empty">Send a request while this dashboard is open.</div></div><p class="footnote">Recorder attaches pre-handler only while a browser watches. Built-in step: Request Received. App phases via <code>ctx.Get("breeze.dashboard.timeline")</code>.</p></div></div>
+  <div><div class="panel"><div class="phead"><h3>Span detail</h3></div><div class="tl-body"><pre class="code" id="aurora-span">Select a span…</pre></div></div><div class="panel chart"><h4>Phase durations (ms)</h4><canvas id="aurora-phase" class="sm"></canvas></div><div class="kgrid budget-grid"><div class="kcard"><div class="lab">Slow-step budget</div><div class="val">100 ms</div><div class="sub">flagged amber</div></div><div class="kcard"><div class="lab">Slow-request</div><div class="val">500 ms</div><div class="sub">row highlighted</div></div></div></div>
+</div>
 <div class="table-wrap">
   <div class="table-head"><h3>Recent Timelines (<span id="tl-count">0</span>)</h3></div>
   <div class="table-scroll" style="max-height:300px;overflow:auto">

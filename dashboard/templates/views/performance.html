@@ -1,4 +1,11 @@
 {{define "content"}}
+<div id="aurora-performance">
+<div class="kgrid" id="perf-grid"><div class="kcard" style="--c1:#7c7cff;--c2:#22d3ee;--i:0"><div class="lab">Goroutines</div><div class="val">—</div><div class="sub">live · 1 Hz</div></div><div class="kcard" style="--c1:#7c7cff;--c2:#22d3ee;--i:1"><div class="lab">Heap Alloc</div><div class="val">—</div><div class="sub">live · 1 Hz</div></div><div class="kcard" style="--c1:#7c7cff;--c2:#22d3ee;--i:2"><div class="lab">GC Pause</div><div class="val">—</div><div class="sub">live · 1 Hz</div></div><div class="kcard" style="--c1:#7c7cff;--c2:#22d3ee;--i:3"><div class="lab">CPU</div><div class="val">—</div><div class="sub">live · 1 Hz</div></div></div>
+<div class="cgrid"><div class="panel chart"><h4>Heap alloc / sys (MB)</h4><canvas id="aurora-ch-heap"></canvas></div><div class="panel chart"><h4>GC pauses (ms) + CPU %</h4><canvas id="aurora-ch-gc"></canvas></div></div>
+<div class="cgrid"><div class="panel chart"><h4>Goroutines + event loops</h4><canvas id="aurora-ch-gor2"></canvas></div><div class="panel chart"><h4>Mallocs vs frees (M)</h4><canvas id="aurora-ch-malloc"></canvas></div></div>
+<div class="panel"><div class="phead"><h3>Runtime · real process</h3><span class="sp"><span class="pill mono">Runtime tuning from API</span></span></div><div style="overflow:auto"><table class="t"><thead><tr><th>Metric</th><th>Value</th><th>Delta</th><th>Note</th></tr></thead><tbody id="perf-tbody"></tbody></table></div></div>
+</div>
+<details class="raw-metrics"><summary>All runtime metrics &amp; individual charts</summary>
 <div class="cards" id="perf-cards"></div>
 <div class="chart-row">
   <div class="chart-card">
@@ -34,6 +41,7 @@
     <canvas id="chart-perf-cpu" style="width:100%;height:200px;display:block"></canvas>
   </div>
 </div>
+</details>
 <script data-spa-run="always">
 window.__breezeDashPage='performance';
 if(window.BreezeDash) { window.BreezeDash.initPage('performance'); window.__breezeDashPage=null; }

@@ -7,14 +7,14 @@
 //
 //	go run ./cmd/dashboard-example
 //
-// Then open http://localhost:3000/dashboard in your browser
+// Then open http://localhost:4000/dashboard in your browser
 // (default credentials: admin / admin).
 //
 // To generate real dashboard data, hit the application endpoints:
 //
-//	curl http://localhost:3000/api/users
-//	curl -X POST http://localhost:3000/api/users -d '{"name":"Alice","email":"alice@example.com"}'
-//	curl http://localhost:3000/api/users/1
+//	curl http://localhost:4000/api/users
+//	curl -X POST http://localhost:4000/api/users -d '{"name":"Alice","email":"alice@example.com"}'
+//	curl http://localhost:4000/api/users/1
 package main
 
 import (
@@ -282,7 +282,7 @@ func main() {
 		Name:    "WebSocket Hub",
 		Type:    dashboard.ConnWebSocket,
 		Driver:  "breeze-ws",
-		Host:    "localhost:3000",
+		Host:    "localhost:4000",
 		Status:  dashboard.StatusConnected,
 		Message: "hub active",
 	})
@@ -386,17 +386,17 @@ func main() {
 		})
 	})
 
-	fmt.Println("Breeze listening on :3000")
-	fmt.Println("  Application: http://localhost:3000/")
-	fmt.Println("  Dashboard:   http://localhost:3000/dashboard  (admin / admin)")
+	fmt.Println("Breeze listening on :4000")
+	fmt.Println("  Application: http://localhost:4000/")
+	fmt.Println("  Dashboard:   http://localhost:4000/dashboard  (admin / admin)")
 	fmt.Println()
 	fmt.Println("Try these to generate real dashboard data:")
-	fmt.Println("  curl http://localhost:3000/api/users")
-	fmt.Println("  curl -X POST http://localhost:3000/api/users \\")
+	fmt.Println("  curl http://localhost:4000/api/users")
+	fmt.Println("  curl -X POST http://localhost:4000/api/users \\")
 	fmt.Println("    -H 'Content-Type: application/json' \\")
 	fmt.Println("    -d '{\"name\":\"Alice\",\"email\":\"alice@example.com\"}'")
-	fmt.Println("  curl http://localhost:3000/api/users/1")
-	app.Run(3000, true)
+	fmt.Println("  curl http://localhost:4000/api/users/1")
+	app.Run(4000, true)
 }
 
 var startTime = time.Now()

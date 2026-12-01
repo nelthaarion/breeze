@@ -1,4 +1,5 @@
 {{define "nav"}}
+<div class="cmdk" id="open-palette" role="button" tabindex="0">⌕ Search pages, routes, actions… <kbd>⌘K</kbd></div>
 <nav class="nav" id="dashboard-nav" aria-label="Pages">
   <div class="nav-section">Monitor</div>
   <a class="nav-item{{if eq .Data.Page "overview"}} active{{end}}" href="{{.Data.BasePath}}/overview" data-nav="overview"{{if eq .Data.Page "overview"}} aria-current="page"{{end}}>
@@ -79,5 +80,7 @@
     <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M 12 2 L 2 7 L 12 12 L 22 7 Z M 2 17 L 12 22 L 22 17 M 2 12 L 12 17 L 22 12"/></svg>
     <span>Architecture</span>
   </a>
+  <div class="nav-section" data-section="run">Run</div>
+   <a class="nav-item" href="{{.Data.BasePath}}/requests"><span class="icon">▶</span><span>Live Run</span><span class="nav-count">REAL</span></a>
 </nav>
 {{end}}

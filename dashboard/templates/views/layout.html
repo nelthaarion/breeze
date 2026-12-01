@@ -14,8 +14,13 @@
   </script>
   <link rel="stylesheet" href="{{.Data.AssetsPath}}/{{.Data.StyleFile}}">
 
+  <script>if(!document.documentElement.hasAttribute("data-theme"))document.documentElement.setAttribute("data-theme","dark");</script>
+  <link rel="stylesheet" href="{{.Data.AssetsPath}}/aurora.css">
 </head>
 <body data-base-path="{{.Data.BasePath}}">
+  <div class="ambient" aria-hidden="true"><div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div><div class="gridlay"></div></div>
+  <div id="palette" class="scrim2" role="dialog" aria-modal="true" aria-label="Search pages"><div class="pal"><input id="pal-in" placeholder="Type a page…" aria-label="Search pages"><div class="lst" id="pal-list"></div></div></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
   <a class="skip-link" href="#breeze-app">Skip to content</a>
   <div class="app">
     <div class="nav-scrim" id="nav-scrim" aria-hidden="true"></div>
@@ -27,22 +32,29 @@
           <div class="sub">Developer Dashboard</div>
         </div>
       </div>
+      <span class="env brand-env">DEV</span>
       {{component "nav" .}}
       <div class="sidebar-footer">
         <span id="ws-box" data-state="down" role="status" aria-live="polite"><span class="ws-dot off" id="ws-dot"></span><span class="ws-status" id="ws-status">connecting...</span></span>
+        <button type="button" class="runbtn" id="probe-btn">⟳ probe :3000</button>
         <a href="{{.Data.BasePath}}/logout" class="logout-link" title="Sign out" aria-label="Sign out">&#x23FB;</a>
       </div>
     </aside>
     <main class="main">
       <header class="topbar">
         <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Open navigation" aria-expanded="false" aria-controls="dashboard-nav"><span aria-hidden="true">&#x2630;</span></button>
+        <div class="heading"><div class="crumb" id="aurora-crumb">BREEZE / MONITOR</div>
         <h2 id="page-title">{{.Data.PageTitle}}</h2>
+        </div>
         <div class="right">
           <span id="server-time" title="Server time of the latest update" aria-label="Server time"></span>
+          <span class="pill mono" id="aurora-rps">— rps</span>
+          <span class="env" id="aurora-mode">● REAL · dashboard-example</span>
           <button type="button" class="theme-toggle" id="theme-toggle"
                   title="Toggle light / dark" aria-label="Toggle light / dark theme">
             <span class="ico moon">&#x263D;</span><span class="ico sun">&#x2600;</span>
           </button>
+          <a class="shipbtn" href="{{.Data.BasePath}}/requests">▶ Live Run</a>
         </div>
 
       </header>
@@ -52,6 +64,7 @@
     </main>
   </div>
   <script src="{{.Data.AssetsPath}}/{{.Data.ScriptFile}}"></script>
+  <script defer src="{{.Data.AssetsPath}}/breeze-ux.js"></script>
 </body>
 </html>
 {{end}}

@@ -1,4 +1,8 @@
 {{define "content"}}
+<div class="hero">
+
+ <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap"><a class="hero-btn pri" href="{{.Data.BasePath}}/requests">Watch live traffic →</a><a class="hero-btn" href="{{.Data.BasePath}}/api">▶ Run the real example</a><span class="pill mono">admin / admin · :3000/dashboard</span></div>
+</div>
 <div class="cards" id="overview-cards"></div>
 <div class="chart-row">
   <div class="chart-card"><div class="head"><h3>Requests / second</h3></div><canvas id="chart-rps" style="width:100%;height:200px;display:block"></canvas></div>

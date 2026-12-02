@@ -196,6 +196,14 @@ type Tracer struct {
 	lastRecordedAtSend uint64
 	lastErroredAtSend  uint64
 
+	// lastHeartbeatNanos is when the most recent heartbeat was attempted, as Unix
+	// nanoseconds, or zero if none has been. It exists for the diagnostic probe:
+	// lastHeartbeatAt above belongs to the heartbeat goroutine and is a three-word
+	// struct, so reading it from the goroutine that serves diagnostics was a data
+	// race that could return a torn time. This is the same fact in a word an atomic
+	// can carry.
+	lastHeartbeatNanos atomic.Int64
+
 	stop     chan struct{}
 	stopOnce sync.Once
 	done     chan struct{}
@@ -423,6 +431,7 @@ func (t *Tracer) sendHeartbeat(ctx context.Context) {
 		}
 	}
 	t.lastHeartbeatAt = now
+	t.lastHeartbeatNanos.Store(now.UnixNano())
 	t.lastRecordedAtSend = recorded
 	t.lastErroredAtSend = errored
 

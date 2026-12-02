@@ -78,9 +78,9 @@ func (c *Collector) probe() diag.Report {
 		"failures_not_kept":    notKept,
 		"errors":               c.errorsTotal.Load(),
 		"live_watchers":        watchers,
-		"buffered_requests":    len(c.Requests(0)),
-		"tracked_routes":       len(c.RouteStats()),
-		"timelines":            len(c.Timelines(0)),
+		"buffered_requests":    c.requests.Len(),
+		"tracked_routes":       c.trackedRouteCount(),
+		"timelines":            c.timelines.Len(),
 		"events_attached":      c.EventsAttached(),
 		"video_attached":       c.VideoAttached(),
 		"db_inspector":         c.DBInspector() != nil,
@@ -90,7 +90,7 @@ func (c *Collector) probe() diag.Report {
 		"fleet_view":           c.cfg.FleetAggregatorURL != "",
 		"timeline_enabled":     c.cfg.Timeline,
 		"dev_mode":             c.cfg.DevMode,
-		"health_checks":        len(c.RunHealthChecks()),
+		"health_checks":        c.HealthCheckCount(),
 		"goroutines":           m.Goroutines,
 	}
 	if !m.Time.IsZero() {
@@ -143,37 +143,12 @@ func (c *Collector) probe() diag.Report {
 
 // ─── the diagnostics endpoint ────────────────────────────────────────────────
 
-// diagnosticsPayload is the endpoint's response.
-//
-// Deliberately not a bare array. A caller needs to know whether counted
-// diagnostics were on when this was read — without it every zero is ambiguous —
-// and needs the summary counts to decide whether to look further. A bare array
-// has nowhere to put either.
-type diagnosticsPayload struct {
-	// Subsystems is every registered probe's report, sorted by name.
-	Subsystems []diag.Report `json:"subsystems"`
-
-	// Counts summarise the statuses, so a caller can decide "is anything wrong"
-	// without walking the list.
-	Total     int `json:"total"`
-	OK        int `json:"ok"`
-	Degraded  int `json:"degraded"`
-	Off       int `json:"off"`
-	Unknown   int `json:"unknown"`
-	WithNotes int `json:"with_notes"`
-
-	// Counting reports whether diag's counted diagnostics were enabled, and
-	// since when. Install enables them, so this is true for any process serving
-	// this endpoint — but it can be turned off at runtime, and a reader looking
-	// at zeroes needs to know which.
-	Counting      bool   `json:"counting"`
-	CountingSince string `json:"counting_since,omitempty"`
-
-	// Notes are about the document itself, not about any one subsystem.
-	Notes []string `json:"notes,omitempty"`
-}
-
 // handleDiagnostics serves every subsystem's report.
+//
+// The document is diag.Overview, which is also what an embedded MCP endpoint builds from
+// the same registry. It is one type and one builder so the two cannot drift — they had:
+// one copy lost the dash from a sentence, and the other never mentioned subsystems whose
+// status is "unknown".
 //
 // One query parameter: subsystem=<name> runs a single probe, for a caller that
 // knows what it wants and does not need thirteen reports to get it.
@@ -190,42 +165,5 @@ func (c *Collector) handleDiagnostics(ctx *breeze.Context) error {
 		return ctx.JSON(report)
 	}
 
-	reports := diag.Snapshot()
-	payload := diagnosticsPayload{
-		Subsystems: reports,
-		Total:      len(reports),
-	}
-	for _, r := range reports {
-		switch r.Status {
-		case diag.StatusOK:
-			payload.OK++
-		case diag.StatusDegraded:
-			payload.Degraded++
-		case diag.StatusOff:
-			payload.Off++
-		default:
-			payload.Unknown++
-		}
-		if len(r.Notes) > 0 {
-			payload.WithNotes++
-		}
-	}
-
-	since, counting := diag.CountersSince()
-	payload.Counting = counting
-	if counting && !since.IsZero() {
-		payload.CountingSince = since.UTC().Format(time.RFC3339)
-	}
-	if !counting {
-		payload.Notes = append(payload.Notes, "Counted diagnostics are off, so any hit/miss "+
-			"numbers below are not measurements of an idle subsystem — nothing was counted. "+
-			"Call diag.EnableCounters() to turn them on without a restart.")
-	}
-	if payload.Off > 0 {
-		payload.Notes = append(payload.Notes, fmt.Sprintf("%d subsystem(s) report status \"off\". "+
-			"That is not a fault: it means not installed, or installed and deliberately disabled. "+
-			"Each one's summary names what would turn it on.", payload.Off))
-	}
-
-	return ctx.JSON(payload)
+	return ctx.JSON(diag.Summarize(diag.Snapshot()))
 }

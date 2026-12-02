@@ -285,6 +285,25 @@ cannot corrupt what other subscribers or the ring buffer see.
 
 ---
 
+## What Publish fills in
+
+A producer may leave out what the collector can derive, and `Publish` derives it
+once so no consumer has to guess:
+
+- `DurationMS` (and each span's) from `Duration` — the video handler published a
+  `Duration` alone, so every video request showed `0 ms` on the dashboard and in
+  the MCP tools;
+- `Time` from "now minus `Duration`" when it is zero.
+
+A `Signal` is immutable after `Publish`: the buffer keeps the producer's `Attrs`
+map and `Spans` slice, not a copy. Subscribers get a copy, and only when there
+are subscribers.
+
+`Stats` counts every signal whether or not per-name metrics are on. `Rate`
+counts a signal when it *finished* inside the window, because the buffer is
+ordered by publication: comparing start times and stopping at the first old one
+hid every fast signal published before a long-running one.
+
 ## Metrics
 
 With `Metrics: true`, the collector aggregates per name:
@@ -299,7 +318,14 @@ m.Total      // cumulative duration
 m.Min, m.Max, m.Avg
 m.Last       // time of the most recent dispatch
 m.FailureRate()
+m.LastError  // message of the most recent failure
+m.LastFailed // when that failure started (nil if the name never failed)
 ```
+
+`LastError` and `LastFailed` outlive the signal that carried them. The ring
+buffer evicts a failed signal as soon as it wraps, while the counters keep
+saying the name failed; these two keep the reason. The message is cut at 512
+bytes, on a character boundary.
 
 Metrics are lifetime totals and survive ring-buffer eviction — a signal
 from an hour ago is long gone, but it is still counted. `MetricFor`
@@ -308,8 +334,10 @@ returns a copy, so a caller cannot mutate collector state by accident.
 Metrics are keyed by `(Source, Name)`, not by name alone. Names are only
 unique within a subsystem: a route and an event may both be called
 `user.created`, and their statistics must not merge. `MetricFor` scans by
-name and returns the first match, which is ambiguous once more than one
-subsystem publishes; `MetricForSource` is the exact lookup.
+name, which is ambiguous once more than one
+subsystem publishes; `MetricForSource` is the exact lookup. When several
+subsystems do publish the same name, `MetricFor` returns the busiest one (ties:
+the `Source` that sorts first), so the answer is the same on every call.
 
 ```go
 m := col.MetricForSource(observability.SourceRouter, "user.created")
@@ -487,11 +515,13 @@ published as a child signal linked by `ParentID`.
 | `Names() []string` | Distinct names, sorted |
 | `Graph() []GraphNode` | Observed execution graph |
 | `Metrics() []Metric` | All metrics |
-| `MetricFor(name) *Metric` | First metric with that name, or nil |
+| `Failing(n) []Metric` | Every name that has failed, worst first (not limited to the busiest) |
+| `MetricFor(name) *Metric` | The busiest metric with that name, or nil |
 | `MetricForSource(src, name) *Metric` | Exact metric, or nil |
-| `Stats() Stats` | Lifetime totals |
-| `Rate(window) float64` | Signals per second |
+| `Stats() Stats` | Lifetime totals — counted for every signal, with or without `Metrics` |
+| `Rate(window) float64` | Signals per second, by when they finished |
 | `Len() / Dropped()` | Retained count, dropped count |
+| `Oldest() (Signal, bool)` | The oldest retained signal: how far back the buffer reaches |
 
 ### Streaming
 

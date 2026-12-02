@@ -61,6 +61,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nelthaarion/breeze/v2"
 	"github.com/nelthaarion/breeze/v2/diag"
@@ -233,6 +234,14 @@ type Server struct {
 	// token is kept so Token() can report it to a caller that started the server
 	// and then wants to log it.
 	token string
+
+	// serving is set when Serve begins and stopped when the endpoint is closed or
+	// Serve returns. They exist for the diagnostic probe: a bound endpoint nobody is
+	// serving accepts connections into the kernel's backlog and answers none of them,
+	// and an endpoint that has been closed is not "reachable" however long ago the
+	// probe last saw it running. The probe used to report both as healthy.
+	serving atomic.Bool
+	stopped atomic.Bool
 }
 
 const Endpoint = internalmcp.DefaultEndpointPath
@@ -332,10 +341,18 @@ func checkPortConflict(app *breeze.Breeze, cfg InProcessConfig) error {
 }
 
 // Serve serves until Close. A closed listener is a clean stop, not a failure.
-func (s *Server) Serve() error { return s.inner.Serve() }
+func (s *Server) Serve() error {
+	s.serving.Store(true)
+	err := s.inner.Serve()
+	s.stopped.Store(true)
+	return err
+}
 
 // Close stops serving.
-func (s *Server) Close() error { return s.inner.Close() }
+func (s *Server) Close() error {
+	s.stopped.Store(true)
+	return s.inner.Close()
+}
 
 // Addr reports the bound address, which is how a caller that asked for port 0
 // learns the real one.

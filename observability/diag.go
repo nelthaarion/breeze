@@ -15,6 +15,7 @@ package observability
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/nelthaarion/breeze/v2/diag"
@@ -46,6 +47,36 @@ func (c *Collector) probe() diag.Report {
 
 	st := c.Stats()
 	dropped := c.Dropped()
+	names := len(c.Names())
+
+	// One pass over one copy of the buffer answers every question below. The probe
+	// used to copy it twice (sources, rate) and sort the name list twice.
+	view := c.ring.Snapshot()
+	const window = time.Minute
+	cutoff := time.Now().Add(-window)
+	sources := make(map[string]int, 4)
+	recent := 0
+	var oldest, newest time.Time
+	for i := range view {
+		s := &view[i]
+		src := string(s.Source)
+		if src == "" {
+			src = "unspecified"
+		}
+		sources[src]++
+		end := s.Time.Add(s.Duration)
+		if !end.Before(cutoff) {
+			recent++
+		}
+		if oldest.IsZero() || s.Time.Before(oldest) {
+			oldest = s.Time
+		}
+		if end.After(newest) {
+			newest = end
+		}
+	}
+	buffered := len(view)
+	rate := float64(recent) / window.Seconds()
 
 	detail := map[string]any{
 		"signals":         st.Signals,
@@ -54,18 +85,43 @@ func (c *Collector) probe() diag.Report {
 		"async":           st.Async,
 		"children":        st.Children,
 		"listener_calls":  st.Executed,
-		"buffered":        c.Len(),
+		"buffered":        buffered,
 		"capacity":        c.cfg.Capacity,
-		"distinct_names":  len(c.Names()),
+		"distinct_names":  names,
 		"subscribers":     c.Subscribers(),
 		"dropped_to_slow": dropped,
 		"metrics_enabled": c.cfg.Metrics,
-		"rate_per_sec":    c.Rate(time.Minute),
-		"sources":         c.sourceCounts(),
+		"rate_per_sec":    rate,
+		"rate_window":     "1m",
+		"sources":         sources,
+	}
+	if st.Signals > 0 {
+		detail["failure_rate"] = float64(st.Failed) / float64(st.Signals)
+	}
+	if buffered > 1 {
+		// What the buffer can still answer about: a reader asking "what failed in the
+		// last hour" needs to know it holds three minutes.
+		detail["buffer_covers"] = diag.HumanDuration(newest.Sub(oldest))
+		detail["oldest_buffered"] = oldest.UTC().Format(time.RFC3339)
 	}
 
-	summary := fmt.Sprintf("%d signal(s) from %d name(s), %d buffered of %d",
-		st.Signals, len(c.Names()), c.Len(), c.cfg.Capacity)
+	var failing []Metric
+	if c.cfg.Metrics && st.Failed > 0 {
+		failing = c.Failing(5)
+		rows := make([]map[string]any, 0, len(failing))
+		for _, m := range failing {
+			rows = append(rows, map[string]any{
+				"source": string(m.Source),
+				"name":   m.Name,
+				"failed": m.Failed,
+				"count":  m.Count,
+			})
+		}
+		detail["failing"] = rows
+	}
+
+	summary := fmt.Sprintf("%s signal(s) from %d name(s), %s failed; %d buffered of %d; %.1f/s over the last minute",
+		diag.Count(st.Signals), names, diag.Count(st.Failed), buffered, c.cfg.Capacity, rate)
 
 	var notes []string
 	degraded := false
@@ -75,14 +131,27 @@ func (c *Collector) probe() diag.Report {
 			"subscriber that could not keep up. The collector never blocks a producer, so the loss "+
 			"is in the live stream only — the ring buffer is unaffected.", dropped))
 	}
-	if !c.cfg.Metrics {
-		notes = append(notes, "Per-name metrics are disabled on this collector, so Metrics() and "+
-			"TopNames() return nothing. The signal counts above are still accurate.")
+	if st.Failed > 0 {
+		msg := fmt.Sprintf("%s of %s signal(s) failed (%.1f%%).", diag.Count(st.Failed), diag.Count(st.Signals),
+			100*float64(st.Failed)/float64(st.Signals))
+		if len(failing) > 0 {
+			parts := make([]string, 0, len(failing))
+			for _, m := range failing {
+				parts = append(parts, fmt.Sprintf("%s/%s ×%d", m.Source, m.Name, m.Failed))
+			}
+			msg += " Most failures: " + strings.Join(parts, ", ") + "."
+		}
+		msg += " Read the failed signals with Collector.Find(Query{FailedOnly: true}) or the dashboard's Events page."
+		notes = append(notes, msg)
 	}
-	if c.Len() == c.cfg.Capacity && st.Signals > uint64(c.cfg.Capacity) {
+	if !c.cfg.Metrics {
+		notes = append(notes, "Per-name metrics are disabled on this collector, so Metrics(), TopNames() and "+
+			"Failing() return nothing. The signal totals above are still counted.")
+	}
+	if buffered == c.cfg.Capacity && st.Signals > uint64(c.cfg.Capacity) {
 		notes = append(notes, fmt.Sprintf("The ring buffer is full at %d, so the oldest signals have "+
-			"been evicted. Roughly %d signal(s) are no longer readable through Snapshot.",
-			c.cfg.Capacity, st.Signals-uint64(c.cfg.Capacity)))
+			"been evicted. Roughly %s signal(s) are no longer readable through Snapshot.",
+			c.cfg.Capacity, diag.Count(st.Signals-uint64(c.cfg.Capacity))))
 	}
 
 	if degraded {

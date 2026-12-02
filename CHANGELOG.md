@@ -6,6 +6,59 @@ All changes made to the Breeze framework.
 
 ## [Unreleased]
 
+### diag and observability audit
+
+- **Fixed a memory leak in the observability collector.** A map from every parent signal id
+  to a count of its children was written on every signal that had a parent and read by
+  nothing; it was never pruned. Asynchronous event listeners publish a parent per event, so it
+  grew with traffic. Removed.
+- **`Publish` no longer allocates.** The metric and index keys were built as strings, twice per
+  signal, and a copy of the spans and attributes was made for subscribers even when there were
+  none. `Publish` went from 2 allocations / 211 ns to 0 / 188 ns, and a signal with spans from
+  3 allocations / 375 ns to 0 / 215 ns.
+- **Fixed `Collector.Stats` reading zero with `Metrics: false`.** The totals were counted under
+  the per-name metrics, so a collector without them reported zero for everything while its buffer
+  filled, and its own diagnostic probe said the counts were "still accurate". They are now atomic
+  counters kept for every signal.
+- **Fixed `Collector.Rate` under-reporting.** It compared a signal's start time and stopped at the
+  first one older than the window, so one long-running workflow that had just finished hid every
+  faster signal published before it. It now counts by finish time and scans the whole buffer.
+- **`Collector.MetricFor` is deterministic.** With two subsystems publishing one name it returned
+  whichever the map reached first. It now returns the busiest (ties: the lowest source). `Graph`
+  also orders equal names by source.
+- **A self-referential payload no longer crashes the process.** Rendering `p := new(any); *p = p`
+  recursed until the stack was exhausted, which Go does not let a program recover from. Chains of
+  pointers and interfaces are now bounded. `time.Time` and `time.Duration` payload fields render
+  as RFC 3339 and `1.5s` instead of `Time{}` and a count of nanoseconds.
+- **`Subscribe` racing `Close` could leave a channel open forever.** The closed check is now made
+  under the lock `Close` drains the subscribers under.
+- **`Publish` fills in `DurationMS` and `Time`** when a producer leaves them out. The video handler
+  published `Duration` alone, so every video request showed `0 ms` in the dashboard and the MCP tools.
+- **New: `Metric.LastError` / `LastFailed`, `Collector.Failing`, `Collector.Oldest`.** The counters
+  say a name fails; these keep the reason after the buffer evicts the signal, list every failing name
+  (not only the busiest fifty), and say how far back the buffer reaches.
+- **The dashboard's Events API lists every failing name,** adds each metric's `source`,
+  `last_error` (masked) and `last_failed`, and describes the buffer window (`buffered`, `capacity`,
+  `oldest`). `breeze_get_signals` passes them on and adds `failing_total` and notes saying when the
+  failing list was cut or the buffer is full.
+- **The dashboard's diagnostic probe no longer runs the health checks.** It counted them by running
+  every one — a database ping, an upstream request — on each read of `/diagnostics`. It also stops
+  copying the request and timeline buffers to count them.
+- **Fixed a data race in the fleet probe** (it read the heartbeat goroutine's `time.Time`), and the
+  fleet, client and migrate probes **no longer report credentials**: the aggregator address, outbound
+  request errors and driver errors are redacted (`diag.Redact`, `diag.RedactURL`). The client's last
+  failure is no longer cut in the middle of a multi-byte character.
+- **The embedded MCP endpoint's probe tells the truth.** A closed endpoint is `off`, not "reachable";
+  a bound endpoint nobody is serving is `degraded`; `127.0.0.2` and `[::1]` are recognised as loopback.
+- **`breeze_diagnose_service`:** the `subsystem` argument is escaped (a name containing `&` changed the
+  request), an unknown `status` is an error rather than "0 of N shown", and the headline counts
+  `unknown` subsystems and names the ones that need attention even under a status filter.
+- **New in `diag`:** `SetProbeTimeout`, `SnapshotContext` and `GetContext` (a probe that blocks no longer
+  hangs the read; default unchanged), `Summarize`/`Overview`/`Headline` (one builder for the dashboard
+  and MCP documents), `Redact`/`RedactURL`, `HumanDuration`, `Count`, `CountersFirst`. A report whose
+  `Detail` holds a value no JSON document can carry (NaN, a channel) is repaired instead of failing the
+  whole document, and `Report.WithDetail`/`WithNotes` no longer write into the caller's map or slice.
+
 ### Fleet provisioning: Linux container-to-aggregator routing
 
 - **Fixed Fleet heartbeats and spans silently missing from provisioned fleets on Linux.** The

@@ -433,7 +433,13 @@ func (c *Collector) liveWorkflows() []liveExecution {
 
 // eventMetric is one event's aggregate row.
 type eventMetric struct {
-	Name        string  `json:"name"`
+	Name string `json:"name"`
+
+	// Source is the subsystem that published the name. Metrics are kept per
+	// (source, name), so two subsystems publishing "user.created" are two rows — and
+	// without this field they were two rows with the same label and no way to tell
+	// them apart.
+	Source      string  `json:"source,omitempty"`
 	Count       uint64  `json:"count"`
 	Executed    uint64  `json:"executed"`
 	Failed      uint64  `json:"failed"`
@@ -441,6 +447,13 @@ type eventMetric struct {
 	MaxMS       float64 `json:"max_ms"`
 	FailureRate float64 `json:"failure_rate"`
 	Last        string  `json:"last"`
+
+	// LastError and LastFailed say why and when the name last failed. They outlive the
+	// signal that carried them, which the ring buffer evicts long before the counters
+	// forget that the name failed. The message is masked like every other free-text
+	// field on this page.
+	LastError  string `json:"last_error,omitempty"`
+	LastFailed string `json:"last_failed,omitempty"`
 }
 
 // eventTotals summarises the whole event system.
@@ -451,6 +464,13 @@ type eventTotals struct {
 	Dropped        uint64  `json:"dropped"`
 	DistinctEvents int     `json:"distinct_events"`
 	RatePerSec     float64 `json:"rate_per_sec"`
+
+	// Buffered, Capacity and Oldest describe the window the rows above come from. The
+	// buffer holds the most recent signals, not all of them, and a reader looking at
+	// "no failures" needs to know how far back that reaches before it means anything.
+	Buffered int    `json:"buffered"`
+	Capacity int    `json:"capacity"`
+	Oldest   string `json:"oldest,omitempty"`
 }
 
 // ─── Handler ──────────────────────────────────────────────────────────────
@@ -521,25 +541,49 @@ func (c *Collector) eventsView(params query) eventsPayload {
 		rows = append(rows, row)
 	}
 
+	// The busiest names, plus every name that has failed. The failing list a reader
+	// builds from this — the Events page, the MCP tool — is only as complete as the
+	// rows it is given, and the fifty busiest names do not include a rarely-called
+	// operation that always fails unless fifty busier ones happen to be quieter.
 	metrics := col.TopNames(50)
+	listed := make(map[string]struct{}, len(metrics))
+	for _, m := range metrics {
+		listed[string(m.Source)+"\x00"+m.Name] = struct{}{}
+	}
+	for _, m := range col.Failing(0) {
+		if _, dup := listed[string(m.Source)+"\x00"+m.Name]; !dup {
+			metrics = append(metrics, m)
+		}
+	}
 	mrows := make([]eventMetric, 0, len(metrics))
 	for _, m := range metrics {
 		row := eventMetric{
 			Name:        m.Name,
+			Source:      string(m.Source),
 			Count:       m.Count,
 			Executed:    m.Executed,
 			Failed:      m.Failed,
 			AvgMS:       m.AvgMS,
-			MaxMS:       float64(m.Max.Microseconds()) / 1000.0,
+			MaxMS:       m.MaxMS,
 			FailureRate: m.FailureRate(),
 		}
 		if !m.Last.IsZero() {
 			row.Last = m.Last.UTC().Format(time.RFC3339)
 		}
+		if m.LastError != "" {
+			row.LastError = c.maskText(m.LastError)
+		}
+		if m.LastFailed != nil {
+			row.LastFailed = m.LastFailed.UTC().Format(time.RFC3339)
+		}
 		mrows = append(mrows, row)
 	}
 
 	st := col.Stats()
+	window := eventTotals{Buffered: col.Len(), Capacity: col.Config().Capacity}
+	if oldest, ok := col.Oldest(); ok {
+		window.Oldest = oldest.Time.UTC().Format(time.RFC3339)
+	}
 	graph := col.Graph()
 	if graph == nil {
 		graph = []observability.GraphNode{}
@@ -559,6 +603,9 @@ func (c *Collector) eventsView(params query) eventsPayload {
 			Dropped:        col.Dropped(),
 			DistinctEvents: len(col.Names()),
 			RatePerSec:     col.Rate(time.Minute),
+			Buffered:       window.Buffered,
+			Capacity:       window.Capacity,
+			Oldest:         window.Oldest,
 		},
 	}
 }

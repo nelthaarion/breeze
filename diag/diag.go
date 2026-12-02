@@ -73,12 +73,40 @@
 // one field access away from leaking one, so the convention is to copy out the
 // facts at construction and let the secret stay where it was. See
 // middlewares.jwtFacts for the shape.
+//
+// # Reads that cannot hang
+//
+// The rule above is a convention, and a convention is only as good as every probe
+// that follows it. Nothing here can make a probe return, but a read can stop
+// waiting for one: [SetProbeTimeout] bounds how long [Snapshot] and [Get] wait for
+// any single probe, and [SnapshotContext] and [GetContext] take the caller's
+// context for the same purpose. A probe that does not answer is reported as
+// [StatusUnknown] with a note saying so, the other reports come back on time, and
+// the stuck probe is not started a second time until the first call returns — so a
+// subsystem that blocks costs one goroutine, not one per read.
+//
+// The default is no bound at all, which is what every read did before: a limit is
+// the application's to choose, and the right one depends on what its probes wait
+// for.
+//
+// # A report that cannot be encoded
+//
+// A Report goes out as JSON, and one NaN in one probe's Detail makes the encoder
+// refuse the whole document — the endpoint then answers with an error at the moment
+// it is needed. Every report is therefore checked before it leaves the registry:
+// a value that cannot be encoded is replaced by its text, and a note says which key
+// it was.
 package diag
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Status is a subsystem's headline state.
@@ -145,7 +173,36 @@ type Probe func() Report
 type entry struct {
 	name  string
 	probe Probe
+
+	// busy is set while a bounded read of this probe is still running. A probe that
+	// never returns is left behind rather than waited for, and this flag is what
+	// stops every later read from starting another goroutine to be stuck behind it:
+	// at most one is outstanding per registration.
+	busy *atomic.Bool
 }
+
+// probeTimeout is how long a read waits for one probe, in nanoseconds. Zero waits
+// as long as the probe takes.
+var probeTimeout atomic.Int64
+
+// SetProbeTimeout bounds how long [Snapshot] and [Get] wait for any one probe.
+//
+// Zero, the default, waits as long as the probe takes — the behaviour before this
+// existed, and the right one for a process whose probes are all known to return.
+// With a bound set, the probes of one read run side by side and the read as a
+// whole takes at most that long; a probe still running at the deadline is reported
+// as [StatusUnknown].
+//
+// Safe to call at any time. A negative value is treated as zero.
+func SetProbeTimeout(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	probeTimeout.Store(int64(d))
+}
+
+// ProbeTimeout reports the bound set by [SetProbeTimeout], zero meaning none.
+func ProbeTimeout() time.Duration { return time.Duration(probeTimeout.Load()) }
 
 // registry holds the probes.
 //
@@ -187,7 +244,7 @@ func Register(name string, probe Probe) {
 		}
 	}
 	if probe != nil {
-		next = append(next, entry{name: name, probe: probe})
+		next = append(next, entry{name: name, probe: probe, busy: new(atomic.Bool)})
 	}
 	sort.Slice(next, func(i, j int) bool { return next[i].name < next[j].name })
 
@@ -219,23 +276,141 @@ func Registered() []string {
 // diagnostics endpoint is most valuable when something is already wrong, and one
 // subsystem in a bad enough state to panic while describing itself must not be
 // able to hide the twelve reports that would explain it.
-func Snapshot() []Report {
+func Snapshot() []Report { return SnapshotContext(context.Background()) }
+
+// SnapshotContext is [Snapshot] that stops waiting when ctx is done.
+//
+// A probe that has not answered by then is reported as [StatusUnknown] with a note,
+// and every probe that did answer is returned as usual. With a context that can
+// never be cancelled and no [SetProbeTimeout] set, it behaves exactly as Snapshot
+// always did: probes run one after another on the calling goroutine.
+func SnapshotContext(ctx context.Context) []Report {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	entries := deref(registry.entries.Load())
-	out := make([]Report, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, run(e))
+	out := make([]Report, len(entries))
+
+	timeout := ProbeTimeout()
+	if timeout <= 0 && ctx.Done() == nil {
+		for i, e := range entries {
+			out[i] = run(e)
+		}
+		return out
+	}
+
+	ctx, cancel := bounded(ctx, timeout)
+	defer cancel()
+
+	// Start every probe before waiting for any: the bound applies to the read, not
+	// to each probe in turn, so one slow subsystem cannot use up the time the
+	// others need.
+	pending := make([]<-chan Report, len(entries))
+	for i, e := range entries {
+		pending[i] = start(e)
+	}
+	for i, e := range entries {
+		out[i] = await(ctx, e, pending[i], timeout)
 	}
 	return out
 }
 
 // Get runs one probe by name.
-func Get(name string) (Report, bool) {
+func Get(name string) (Report, bool) { return GetContext(context.Background(), name) }
+
+// GetContext is [Get] that stops waiting when ctx is done. See [SnapshotContext].
+func GetContext(ctx context.Context, name string) (Report, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for _, e := range deref(registry.entries.Load()) {
-		if e.name == name {
+		if e.name != name {
+			continue
+		}
+		timeout := ProbeTimeout()
+		if timeout <= 0 && ctx.Done() == nil {
 			return run(e), true
 		}
+		ctx, cancel := bounded(ctx, timeout)
+		defer cancel()
+		return await(ctx, e, start(e), timeout), true
 	}
 	return Report{}, false
+}
+
+// bounded derives the context a read waits on: the caller's, further limited by
+// the configured probe timeout when there is one.
+func bounded(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeout(ctx, timeout)
+	}
+	return context.WithCancel(ctx)
+}
+
+// start runs one probe on its own goroutine and returns the channel its report
+// arrives on. A probe still running from an earlier read is not started again.
+func start(e entry) <-chan Report {
+	ch := make(chan Report, 1)
+	if e.busy == nil || !e.busy.CompareAndSwap(false, true) {
+		ch <- Report{
+			Subsystem: e.name,
+			Status:    StatusUnknown,
+			Summary:   "the previous read of this subsystem's probe has not returned yet",
+			Notes: []string{"A probe is started once at a time. The earlier call is still running, " +
+				"which usually means the subsystem it reads is blocked — on a lock, a database or the " +
+				"network — and that is worth looking at in its own right."},
+		}
+		return ch
+	}
+	go func() {
+		defer e.busy.Store(false)
+		ch <- run(e)
+	}()
+	return ch
+}
+
+// await waits for a started probe until ctx is done.
+func await(ctx context.Context, e entry, ch <-chan Report, timeout time.Duration) Report {
+	// A report that is already there wins over a deadline that has also passed: it
+	// is the better answer and costs nothing to prefer.
+	select {
+	case r := <-ch:
+		return r
+	default:
+	}
+	select {
+	case r := <-ch:
+		return r
+	case <-ctx.Done():
+		select {
+		case r := <-ch:
+			return r
+		default:
+		}
+		return unanswered(e, ctx.Err(), timeout)
+	}
+}
+
+// unanswered is the report for a probe that had not returned when the read stopped
+// waiting. Unknown rather than degraded: the subsystem may be perfectly healthy and
+// only its probe is stuck.
+func unanswered(e entry, err error, timeout time.Duration) Report {
+	summary := "the diagnostic probe for this subsystem did not answer before the read was cancelled"
+	if errors.Is(err, context.DeadlineExceeded) {
+		summary = "the diagnostic probe for this subsystem did not answer in time"
+		if timeout > 0 {
+			summary = fmt.Sprintf("the diagnostic probe for this subsystem did not answer within %s",
+				HumanDuration(timeout))
+		}
+	}
+	return Report{
+		Subsystem: e.name,
+		Status:    StatusUnknown,
+		Summary:   summary,
+		Notes: []string{"A probe that blocks usually means the subsystem it reads is waiting on " +
+			"something — a lock, a database, the network. The probe is still running in the " +
+			"background and is not started again until it returns."},
+	}
 }
 
 // run invokes one probe with panic containment, and normalises what it returned.
@@ -260,7 +435,52 @@ func run(e entry) (out Report) {
 	if out.Status == "" {
 		out.Status = StatusUnknown
 	}
-	return out
+	return scrub(out)
+}
+
+// scrub makes a report safe to encode.
+//
+// The common case costs one encode of the Detail map and returns the report
+// untouched. When a value cannot be encoded — NaN or infinity, a channel, a
+// function, a type whose MarshalJSON fails or panics — that value is replaced by
+// its text and a note names the key, so the one bad figure costs one figure, not
+// the whole diagnostics document.
+func scrub(r Report) Report {
+	if len(r.Detail) == 0 || canEncode(r.Detail) {
+		return r
+	}
+	fixed := make(map[string]any, len(r.Detail))
+	var bad []string
+	for k, v := range r.Detail {
+		if canEncode(v) {
+			fixed[k] = v
+			continue
+		}
+		bad = append(bad, k)
+		switch v.(type) {
+		case float32, float64:
+			fixed[k] = fmt.Sprint(v) // "NaN", "+Inf": what the reader needs to see
+		default:
+			fixed[k] = fmt.Sprintf("<%T>", v)
+		}
+	}
+	sort.Strings(bad)
+	r.Detail = fixed
+	return r.WithNotes(fmt.Sprintf("Detail key(s) %q held a value no JSON document can carry (NaN, "+
+		"infinity, a channel, a function) and were replaced by its text. The probe should report a "+
+		"number or a string.", bad))
+}
+
+// canEncode reports whether v survives json.Marshal. A value whose own marshaller
+// panics does not.
+func canEncode(v any) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	_, err := json.Marshal(v)
+	return err == nil
 }
 
 // deref is the empty-slice reading of a nil pointer, so callers do not each

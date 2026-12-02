@@ -5,7 +5,22 @@ import (
 	"time"
 )
 
-// indexKey identifies a node in the signal graph.
+// nodeKey identifies a node in the signal graph and a row in the metrics.
+//
+// A struct rather than the "source\x00name" string it used to be: building that
+// string allocated on every signal, twice, and a struct of two strings costs the
+// map nothing extra to hash.
+type nodeKey struct {
+	src  Source
+	name string
+}
+
+// keyOf builds the map key for a (Source, Name) pair.
+func keyOf(src Source, name string) nodeKey { return nodeKey{src: src, name: name} }
+
+// indexKey is the node's identifier as it appears in a [GraphNode]: stable text a
+// browser can use as an element id. It is built when a graph is read, not when a
+// signal is published.
 func indexKey(src Source, name string) string { return string(src) + "\x00" + name }
 
 // indexedNode accumulates what the collector knows about one signal name,
@@ -130,20 +145,39 @@ func (c *Collector) Graph() []GraphNode {
 					Phase:    cs.phase,
 				})
 			}
-			// Sort by execution order so the graph renders the way the
-			// dispatch actually ran: higher priority first.
-			sort.Slice(node.Edges, func(i, j int) bool {
-				if node.Edges[i].Priority != node.Edges[j].Priority {
-					return node.Edges[i].Priority > node.Edges[j].Priority
-				}
-				return node.Edges[i].Target < node.Edges[j].Target
-			})
 		}
 		out = append(out, node)
 	}
 	c.idxMu.RUnlock()
 
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	// Everything below runs on the copy, outside the lock. The edge sort used to
+	// happen inside it, and Publish takes the write side of this lock for every
+	// signal: a dashboard polling a graph of busy nodes made the producers wait
+	// for it to sort.
+	for i := range out {
+		edges := out[i].Edges
+		if len(edges) < 2 {
+			continue
+		}
+		// Sort by execution order so the graph renders the way the dispatch
+		// actually ran: higher priority first.
+		sort.Slice(edges, func(a, b int) bool {
+			if edges[a].Priority != edges[b].Priority {
+				return edges[a].Priority > edges[b].Priority
+			}
+			return edges[a].Target < edges[b].Target
+		})
+	}
+
+	// Name alone is not a total order — two sources may publish the same name — and
+	// map iteration is random, so equal names used to come out in a different order
+	// on every call.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Source < out[j].Source
+	})
 	return out
 }
 

@@ -52,6 +52,48 @@ func (r *ringBuffer[T]) Snapshot() []T {
 	return out
 }
 
+// Count returns how many entries satisfy match, without copying the buffer.
+//
+// match runs under the buffer's lock, so it must be a cheap predicate and must not
+// call back into the collector. The copy it saves is the point: a rate or a lookup
+// that took a Snapshot first allocated the whole buffer to read a few fields of it.
+func (r *ringBuffer[T]) Count(match func(*T) bool) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for i := 0; i < r.count; i++ {
+		if match(&r.entries[(r.head+i)%r.capacity]) {
+			n++
+		}
+	}
+	return n
+}
+
+// Oldest returns the oldest retained entry, without copying the buffer.
+func (r *ringBuffer[T]) Oldest() (T, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.count == 0 {
+		var zero T
+		return zero, false
+	}
+	return r.entries[r.head], true
+}
+
+// FindLast returns the newest entry satisfying match, without copying the buffer.
+// The same rules as [ringBuffer.Count] apply to match.
+func (r *ringBuffer[T]) FindLast(match func(*T) bool) (T, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := r.count - 1; i >= 0; i-- {
+		if e := &r.entries[(r.head+i)%r.capacity]; match(e) {
+			return *e, true
+		}
+	}
+	var zero T
+	return zero, false
+}
+
 // Len returns the current number of entries.
 func (r *ringBuffer[T]) Len() int {
 	r.mu.Lock()

@@ -22,6 +22,8 @@ package diag
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -73,4 +75,58 @@ func HumanBytes(n uint64) string {
 	// number that large, but a fallthrough returning "" would be worse than an
 	// unlikely branch.
 	return fmt.Sprintf("%.1f PiB", value/unit)
+}
+
+// HumanDuration renders a duration the way a person says it: "850µs", "12.4ms",
+// "3.2s", "2m05s", "1h07m", "3d04h".
+//
+// time.Duration.String is exact and unreadable at both ends — "1h7m3.482910283s",
+// "12.400031ms" — and a summary line is read by eye. Two significant units are
+// enough: nobody acting on "2m05s" needs the nanoseconds, and keeping the second
+// unit is what stops "1h" and "1h59m" from reading as the same thing.
+func HumanDuration(d time.Duration) string {
+	if d < 0 {
+		return "-" + HumanDuration(-d)
+	}
+	switch {
+	case d < time.Microsecond:
+		return fmt.Sprintf("%dns", d.Nanoseconds())
+	case d < time.Millisecond:
+		return fmt.Sprintf("%dµs", d.Microseconds())
+	case d < time.Second:
+		return fmt.Sprintf("%.1fms", float64(d.Microseconds())/1000)
+	case d < time.Minute:
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	case d < time.Hour:
+		return fmt.Sprintf("%dm%02ds", int(d/time.Minute), int(d%time.Minute/time.Second))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh%02dm", int(d/time.Hour), int(d%time.Hour/time.Minute))
+	default:
+		return fmt.Sprintf("%dd%02dh", int(d/(24*time.Hour)), int(d%(24*time.Hour)/time.Hour))
+	}
+}
+
+// Count renders a count with thousands separators: 1234567 → "1,234,567".
+//
+// Summaries put counts next to words, and "1234567 dispatch(es)" asks the reader
+// to count digits. Every number in a Detail map stays a plain number — this is for
+// the prose line only.
+func Count(n uint64) string {
+	s := strconv.FormatUint(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + len(s)/3)
+	lead := len(s) % 3
+	if lead > 0 {
+		b.WriteString(s[:lead])
+	}
+	for i := lead; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
 }

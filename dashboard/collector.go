@@ -825,6 +825,32 @@ func (c *Collector) RegisterHealthCheck(name string, fn HealthCheckFunc) {
 	c.checks[name] = fn
 }
 
+// HealthCheckCount reports how many health checks are registered, without running any.
+//
+// The dashboard's diagnostic probe needs the number, and used to get it by calling
+// RunHealthChecks and counting the results — which runs every check, a database ping
+// and an upstream request included, each time diagnostics are read, and makes the
+// diagnostics wait for the slowest of them. A diagnostic probe must not do I/O.
+func (c *Collector) HealthCheckCount() int {
+	c.healthMu.RLock()
+	defer c.healthMu.RUnlock()
+	return len(c.checks)
+}
+
+// trackedRouteCount is how many routes have served at least one request: the length
+// RouteStats would have, without building a stats row for each.
+func (c *Collector) trackedRouteCount() int {
+	c.routeStatsMu.RLock()
+	defer c.routeStatsMu.RUnlock()
+	n := 0
+	for _, acc := range c.routeStats {
+		if acc.requests.Load() > 0 {
+			n++
+		}
+	}
+	return n
+}
+
 // healthProbeTimeout is how long RunHealthChecks waits for one probe.
 const healthProbeTimeout = 5 * time.Second
 

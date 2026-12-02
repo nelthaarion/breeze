@@ -5,7 +5,10 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/nelthaarion/breeze/v2/diag"
 )
 
 // maxPayloadChars bounds the rendered payload string. Event payloads are
@@ -31,7 +34,7 @@ func describePayload(v any) string {
 		return ""
 	}
 	var sb strings.Builder
-	writeValue(&sb, reflect.ValueOf(v), 0)
+	writeValue(&sb, reflect.ValueOf(v), 0, 0)
 	s := sb.String()
 	if len(s) > maxPayloadChars {
 		return truncateUTF8(s, maxPayloadChars) + "…"
@@ -57,8 +60,20 @@ func truncateUTF8(s string, n int) string {
 // produce an unbounded string.
 const maxDepth = 3
 
+// maxHops bounds a chain of pointers and interfaces. They cost no depth — a *T is
+// rendered as the T — so depth alone cannot stop a chain that never reaches a
+// struct: p := new(any); *p = p is a pointer to an interface holding itself, and
+// before this limit rendering it recursed until the goroutine's stack ran out,
+// which Go does not let a program recover from.
+const maxHops = 8
+
+var (
+	timeType     = reflect.TypeOf(time.Time{})
+	durationType = reflect.TypeOf(time.Duration(0))
+)
+
 // writeValue renders one value, redacting sensitive struct fields.
-func writeValue(sb *strings.Builder, v reflect.Value, depth int) {
+func writeValue(sb *strings.Builder, v reflect.Value, depth, hops int) {
 	if depth > maxDepth {
 		sb.WriteString("…")
 		return
@@ -68,13 +83,35 @@ func writeValue(sb *strings.Builder, v reflect.Value, depth int) {
 		return
 	}
 
+	// Two standard types that read badly through the generic walk: a time.Time has
+	// only unexported fields and rendered as "Time{}", and a time.Duration is an
+	// int64 and rendered as a count of nanoseconds nobody can read. Both are
+	// rendered from their type, never by calling a method on a value the
+	// application defined.
+	switch v.Type() {
+	case timeType:
+		if v.CanInterface() {
+			if t, ok := v.Interface().(time.Time); ok {
+				sb.WriteString(t.UTC().Format(time.RFC3339))
+				return
+			}
+		}
+	case durationType:
+		sb.WriteString(diag.HumanDuration(time.Duration(v.Int())))
+		return
+	}
+
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
 			sb.WriteString("<nil>")
 			return
 		}
-		writeValue(sb, v.Elem(), depth)
+		if hops >= maxHops {
+			sb.WriteString("…")
+			return
+		}
+		writeValue(sb, v.Elem(), depth, hops+1)
 
 	case reflect.Struct:
 		t := v.Type()
@@ -96,7 +133,7 @@ func writeValue(sb *strings.Builder, v reflect.Value, depth int) {
 				sb.WriteString(maskedValue)
 				continue
 			}
-			writeValue(sb, v.Field(i), depth+1)
+			writeValue(sb, v.Field(i), depth+1, 0)
 		}
 		sb.WriteByte('}')
 

@@ -67,7 +67,11 @@ type signalRow struct {
 
 // signalMetric mirrors dashboard.eventMetric.
 type signalMetric struct {
-	Name        string  `json:"name"`
+	Name string `json:"name"`
+
+	// Source says which subsystem published the name. Without it two subsystems that
+	// both publish "user.created" were two rows with one label.
+	Source      string  `json:"source,omitempty"`
 	Count       uint64  `json:"count"`
 	Executed    uint64  `json:"executed"`
 	Failed      uint64  `json:"failed"`
@@ -75,6 +79,12 @@ type signalMetric struct {
 	MaxMS       float64 `json:"max_ms"`
 	FailureRate float64 `json:"failure_rate"`
 	Last        string  `json:"last,omitempty"`
+
+	// LastError and LastFailed are why and when the name last failed. They are what is
+	// left of a failure after the collector's buffer has evicted the signal that
+	// carried it, so a reader who comes long after the fact still has the reason.
+	LastError  string `json:"last_error,omitempty"`
+	LastFailed string `json:"last_failed,omitempty"`
 }
 
 // signalTotals mirrors dashboard.eventTotals.
@@ -85,6 +95,12 @@ type signalTotals struct {
 	Dropped        uint64  `json:"dropped"`
 	DistinctEvents int     `json:"distinct_events"`
 	RatePerSec     float64 `json:"rate_per_sec"`
+
+	// Buffered, Capacity and Oldest are the window the recent signals come from: the
+	// collector keeps the latest signals, not all of them.
+	Buffered int    `json:"buffered"`
+	Capacity int    `json:"capacity"`
+	Oldest   string `json:"oldest,omitempty"`
 }
 
 // signalsWire is the events endpoint's payload, less what is left out on purpose.
@@ -97,15 +113,20 @@ type signalsWire struct {
 }
 
 type signalsReport struct {
-	ServiceURL string          `json:"service_url"`
-	Attached   bool            `json:"attached"`
-	Source     string          `json:"source,omitempty"`
-	Totals     signalTotals    `json:"totals"`
-	Failing    []signalMetric  `json:"failing"`
-	Count      int             `json:"count"`
-	Recent     []signalRow     `json:"recent"`
-	Live       json.RawMessage `json:"live,omitempty"`
-	Notes      []string        `json:"notes,omitempty"`
+	ServiceURL string         `json:"service_url"`
+	Attached   bool           `json:"attached"`
+	Source     string         `json:"source,omitempty"`
+	Totals     signalTotals   `json:"totals"`
+	Failing    []signalMetric `json:"failing"`
+
+	// FailingTotal is how many names have failed at all. Failing lists the worst few,
+	// so without this a reader could not tell a list that is complete from one that
+	// was cut.
+	FailingTotal int             `json:"failing_total"`
+	Count        int             `json:"count"`
+	Recent       []signalRow     `json:"recent"`
+	Live         json.RawMessage `json:"live,omitempty"`
+	Notes        []string        `json:"notes,omitempty"`
 }
 
 type signalsArgs struct {
@@ -197,14 +218,15 @@ func getSignals(a signalsArgs) toolCallResult {
 	}
 
 	report := signalsReport{
-		ServiceURL: a.ServiceURL,
-		Attached:   wire.Attached,
-		Source:     source,
-		Totals:     wire.Totals,
-		Failing:    failingSignals(wire.Metrics),
-		Count:      len(wire.Recent),
-		Recent:     wire.Recent,
-		Live:       wire.Live,
+		ServiceURL:   a.ServiceURL,
+		Attached:     wire.Attached,
+		Source:       source,
+		Totals:       wire.Totals,
+		Failing:      failingSignals(wire.Metrics),
+		FailingTotal: countFailing(wire.Metrics),
+		Count:        len(wire.Recent),
+		Recent:       wire.Recent,
+		Live:         wire.Live,
 	}
 	if report.Recent == nil {
 		report.Recent = []signalRow{}
@@ -218,6 +240,18 @@ func getSignals(a signalsArgs) toolCallResult {
 		return structuredResult("no observability collector is attached to this service", report)
 	}
 
+	if report.FailingTotal > len(report.Failing) {
+		report.Notes = append(report.Notes, fmt.Sprintf("%d name(s) have failed; the %d worst are listed under failing. "+
+			"Pass name or source to look at a particular one.", report.FailingTotal, len(report.Failing)))
+	}
+	if t := wire.Totals; t.Capacity > 0 && t.Buffered >= t.Capacity {
+		note := fmt.Sprintf("The collector keeps the latest %d signal(s) and its buffer is full", t.Capacity)
+		if t.Oldest != "" {
+			note += ", back to " + t.Oldest
+		}
+		report.Notes = append(report.Notes, note+". Anything older exists only in the counters — the totals and the "+
+			"failing list — so an empty answer for an older failure means it was evicted, not that it did not happen.")
+	}
 	if wire.Totals.Dropped > 0 {
 		report.Notes = append(report.Notes, fmt.Sprintf("%d signal(s) were dropped because the collector's buffer was full, "+
 			"so failures older than the recent window may be missing from the rows below. The failing list is built "+
@@ -247,8 +281,22 @@ func getSignals(a signalsArgs) toolCallResult {
 	}
 
 	summary := fmt.Sprintf("%d signal(s) returned; %d recorded in total, %d failed; %d name(s) failing",
-		report.Count, wire.Totals.Signals, wire.Totals.Failed, len(report.Failing))
+		report.Count, wire.Totals.Signals, wire.Totals.Failed, report.FailingTotal)
+	if wire.Totals.RatePerSec > 0 {
+		summary += fmt.Sprintf("; %.1f signal(s)/s over the last minute", wire.Totals.RatePerSec)
+	}
 	return structuredResult(summary, report)
+}
+
+// countFailing is how many of the metrics have failed at least once.
+func countFailing(metrics []signalMetric) int {
+	n := 0
+	for _, m := range metrics {
+		if m.Failed > 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // failingSignals picks the names with failures out of the collector's per-name counters,

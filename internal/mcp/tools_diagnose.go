@@ -30,9 +30,9 @@ package mcp
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/nelthaarion/go-json-plus"
 
@@ -143,7 +143,10 @@ func diagnoseService(a diagnoseArgs) toolCallResult {
 	// probe to answer a question about one.
 	if name := strings.TrimSpace(a.Subsystem); name != "" {
 		req := a.request("/diagnostics", "dashboard")
-		req.path += "?subsystem=" + name
+		// Escaped: the name is an argument an agent supplied. Appended raw, a name
+		// containing & or # adds parameters to the request or cuts it short, and one
+		// containing a space or % makes a URL the service cannot parse.
+		req.path += "?" + url.Values{"subsystem": {name}}.Encode()
 		// A 404 here means the subsystem is not registered, not that the
 		// dashboard is missing — the default reading would send a caller to
 		// reinstall a working feature.
@@ -185,6 +188,14 @@ func shapeDiagnostics(a diagnoseArgs, env diagnosticsEnvelope) toolCallResult {
 	}
 
 	if want := strings.TrimSpace(strings.ToLower(a.Status)); want != "" {
+		// An unknown status used to match nothing and come back as "0 of N shown",
+		// which reads as "none of them are in that state" — the answer to a different
+		// question than the one that was asked.
+		switch want {
+		case "ok", "degraded", "off", "unknown":
+		default:
+			return errorResult(fmt.Sprintf("unknown status %q: use one of ok, degraded, off, unknown", a.Status))
+		}
 		filtered := make([]diagSubsystem, 0, len(report.Subsystems))
 		for _, s := range report.Subsystems {
 			if s.Status == want {
@@ -207,11 +218,11 @@ func shapeDiagnostics(a diagnoseArgs, env diagnosticsEnvelope) toolCallResult {
 		return report.Subsystems[i].Subsystem < report.Subsystems[j].Subsystem
 	})
 
-	summary := fmt.Sprintf("%d subsystem(s): %d ok, %d degraded, %d off",
-		env.Total, env.OK, env.Degraded, env.Off)
-	if names := degradedNames(report.Subsystems); len(names) > 0 {
-		summary += " — " + strings.Join(names, ", ") + " need attention"
-	}
+	// The headline describes the whole service, so what needs attention is read from
+	// everything the service reported, not from the list left after a status filter:
+	// filtering to "ok" used to drop the names of the degraded subsystems from a
+	// line whose counts still included them.
+	summary := diag.Headline(env.Total, env.OK, env.Degraded, env.Off, env.Unknown, attentionNames(env.Subsystems))
 	return structuredResult(summary, report)
 }
 
@@ -229,14 +240,16 @@ func statusRank(status string) int {
 	}
 }
 
-// degradedNames lists the degraded subsystems, for the summary line.
-func degradedNames(subsystems []diagSubsystem) []string {
+// attentionNames lists the subsystems that want a reader — degraded, and unknown (a
+// probe that panicked or did not answer) — for the summary line, in name order.
+func attentionNames(subsystems []diagSubsystem) []string {
 	var out []string
 	for _, s := range subsystems {
-		if s.Status == "degraded" {
+		if s.Status == "degraded" || s.Status == "unknown" {
 			out = append(out, s.Subsystem)
 		}
 	}
+	sort.Strings(out)
 	return out
 }
 
@@ -317,7 +330,7 @@ func diagnoseLocal(a diagnoseArgs) toolCallResult {
 				"subsystem argument to see the names it does report: %s.", name, strings.Join(diag.Registered(), ", ")))
 		}
 		report := localSubsystem(r)
-		return structuredResult(fmt.Sprintf("%s: %s  %s", report.Subsystem, report.Status, report.Summary), report)
+		return structuredResult(fmt.Sprintf("%s: %s — %s", report.Subsystem, report.Status, report.Summary), report)
 	}
 
 	a.ServiceURL = thisProcess
@@ -336,40 +349,25 @@ func localSubsystem(r diag.Report) diagSubsystem {
 
 // localEnvelope builds what the dashboard's diagnostics endpoint builds from the same
 // registry: the reports, how many are in each state, and what a reader needs to know about
-// counting. A test compares the two, because a second copy of the rules is only safe while
-// something fails when they drift.
+// counting. Both call diag.Summarize, so there is one copy of the rules and nothing to
+// drift — the two hand-written copies this replaced had already disagreed on a sentence and
+// on whether an "unknown" subsystem was counted in the headline.
 func localEnvelope() diagnosticsEnvelope {
-	reports := diag.Snapshot()
+	o := diag.Summarize(diag.Snapshot())
 
-	env := diagnosticsEnvelope{Subsystems: make([]diagSubsystem, 0, len(reports)), Total: len(reports)}
-	for _, r := range reports {
+	env := diagnosticsEnvelope{
+		Subsystems:    make([]diagSubsystem, 0, len(o.Subsystems)),
+		Total:         o.Total,
+		OK:            o.OK,
+		Degraded:      o.Degraded,
+		Off:           o.Off,
+		Unknown:       o.Unknown,
+		Counting:      o.Counting,
+		CountingSince: o.CountingSince,
+		Notes:         o.Notes,
+	}
+	for _, r := range o.Subsystems {
 		env.Subsystems = append(env.Subsystems, localSubsystem(r))
-		switch r.Status {
-		case diag.StatusOK:
-			env.OK++
-		case diag.StatusDegraded:
-			env.Degraded++
-		case diag.StatusOff:
-			env.Off++
-		default:
-			env.Unknown++
-		}
-	}
-
-	since, counting := diag.CountersSince()
-	env.Counting = counting
-	if counting && !since.IsZero() {
-		env.CountingSince = since.UTC().Format(time.RFC3339)
-	}
-	if !counting {
-		env.Notes = append(env.Notes, "Counted diagnostics are off, so any hit/miss numbers below are not "+
-			"measurements of an idle subsystem  nothing was counted. Call diag.EnableCounters() to turn them "+
-			"on without a restart.")
-	}
-	if env.Off > 0 {
-		env.Notes = append(env.Notes, fmt.Sprintf("%d subsystem(s) report status \"off\". That is not a fault: "+
-			"it means not installed, or installed and deliberately disabled. Each one's summary names what "+
-			"would turn it on.", env.Off))
 	}
 	return env
 }

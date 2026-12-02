@@ -64,16 +64,21 @@ func (t *Tracer) probe() diag.Report {
 		}
 		return diag.Off(reason).
 			WithDetail("service_name", t.cfg.ServiceName).
-			WithDetail("aggregator_url", t.cfg.AggregatorURL).
+			WithDetail("aggregator_url", diag.RedactURL(t.cfg.AggregatorURL)).
 			WithNotes("A misconfigured tracer is a working no-op rather than a startup error, so " +
 				"the service runs normally and records nothing. This report is the only place that " +
 				"is stated.")
 	}
 
 	m := t.Metrics()
+
+	// The address an operator configured may carry credentials — userinfo, or a token
+	// in the query string — and this report goes out through endpoints that may not be
+	// authenticated. Only where it points is reported, never how to get in.
+	aggregator := diag.RedactURL(t.cfg.AggregatorURL)
 	detail := map[string]any{
 		"service_name":    t.cfg.ServiceName,
-		"aggregator_url":  t.cfg.AggregatorURL,
+		"aggregator_url":  aggregator,
 		"sample_rate":     t.cfg.SampleRate,
 		"spans_recorded":  m.SpansRecorded,
 		"spans_exported":  m.SpansExported,
@@ -85,12 +90,12 @@ func (t *Tracer) probe() diag.Report {
 		"flush_interval":  t.cfg.FlushInterval.String(),
 		"transport":       transportKind(t.transport),
 	}
-	if !t.lastHeartbeatAt.IsZero() {
-		detail["last_heartbeat"] = t.lastHeartbeatAt.UTC().Format(time.RFC3339)
+	if nanos := t.lastHeartbeatNanos.Load(); nanos != 0 {
+		detail["last_heartbeat"] = time.Unix(0, nanos).UTC().Format(time.RFC3339)
 	}
 
 	summary := fmt.Sprintf("%s → %s: %d span(s) recorded, %d exported",
-		t.cfg.ServiceName, t.cfg.AggregatorURL, m.SpansRecorded, m.SpansExported)
+		t.cfg.ServiceName, aggregator, m.SpansRecorded, m.SpansExported)
 
 	var notes []string
 	degraded := false
@@ -105,7 +110,7 @@ func (t *Tracer) probe() diag.Report {
 		degraded = true
 		notes = append(notes, fmt.Sprintf("%d export attempt(s) failed. Check that %s is reachable "+
 			"from inside this process — in a container, the host's loopback is not the container's.",
-			m.ExportFails, t.cfg.AggregatorURL))
+			m.ExportFails, aggregator))
 	}
 	if m.SpansRecorded > 0 && m.SpansExported == 0 {
 		degraded = true

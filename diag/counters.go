@@ -57,6 +57,12 @@ var counting atomic.Bool
 var (
 	countingMu    sync.Mutex
 	countingSince time.Time
+
+	// countingFirst is the first time counting was ever enabled. Counters keep
+	// their values across a DisableCounters, so once counting has been cycled the
+	// numbers cover more than the window since countingSince, and a reader needs
+	// both times to know it.
+	countingFirst time.Time
 )
 
 // EnableCounters turns on counted diagnostics for the whole process.
@@ -75,7 +81,11 @@ func EnableCounters() {
 	if counting.Load() {
 		return
 	}
-	countingSince = time.Now()
+	now := time.Now()
+	countingSince = now
+	if countingFirst.IsZero() {
+		countingFirst = now
+	}
 	counting.Store(true)
 }
 
@@ -104,8 +114,26 @@ func CountersEnabled() bool { return counting.Load() }
 // A caller rendering a rate needs the window, and "since process start" is the
 // one answer this must never give: counting can be enabled at any moment, and a
 // rate computed against the wrong denominator is worse than no rate.
+//
+// After a [DisableCounters] and a second [EnableCounters] this is the time of the
+// second one, while the counters still hold what the first window counted: see
+// [CountersFirst] for the start of the numbers' real window.
 func CountersSince() (time.Time, bool) {
 	countingMu.Lock()
 	defer countingMu.Unlock()
 	return countingSince, counting.Load()
+}
+
+// CountersFirst reports when counting was first enabled in this process, or the
+// zero time if it never was.
+//
+// It equals [CountersSince] until counting has been turned off and on again. From
+// then on the two differ, and the counters' values cover everything from the first
+// time — minus the stretch while counting was off — rather than from the second.
+// A rate computed against [CountersSince] alone overstates by exactly that
+// difference, which is why [Summarize] says so in a note.
+func CountersFirst() time.Time {
+	countingMu.Lock()
+	defer countingMu.Unlock()
+	return countingFirst
 }

@@ -196,6 +196,33 @@ unregisters, so a subsystem that is torn down stops claiming to exist.
 `Snapshot` is sorted by subsystem name, which is what makes two reads of an
 unchanged process comparable.
 
+### A probe that blocks, and a report that cannot be encoded
+
+Two more things a probe can get wrong, both handled by the registry rather than
+by trusting every probe author:
+
+- **A probe that never returns.** The rule above says probes must not block, and a
+  convention is only as good as the probe that follows it. `diag.SetProbeTimeout(d)`
+  bounds how long `Snapshot` and `Get` wait for any one probe, and
+  `SnapshotContext` / `GetContext` take the caller's context. A probe still running at
+  the deadline is reported as `unknown` with a note, the others come back on time, and
+  the stuck probe is not started a second time until the first call returns. The
+  default is no bound, which is what every read did before: the limit is the
+  application's to choose.
+- **A value no JSON document can carry.** One `NaN` in one probe's `Detail` made the
+  encoder refuse the whole diagnostics document, at the moment it was needed. Every
+  report is checked before it leaves the registry; the value is replaced by its text
+  and a note names the key.
+
+### Text a probe did not write
+
+A probe reports a secret by presence, never by value — but an error from a driver or an
+HTTP client, or a URL somebody configured, is text the probe did not write. Pass it
+through `diag.Redact` (free text) or `diag.RedactURL` (an address) before it goes into a
+report: they mask the password in `scheme://user:pass@host`, query values whose names are
+secrets (`token`, `api_key`, `signature`, …), `Bearer`/`Basic` credentials and
+`password=…` pairs, and keep the host, port and path.
+
 ### A panicking probe is contained
 
 `Snapshot` recovers each probe individually and reports it as `unknown` with the
@@ -265,6 +292,17 @@ rate.
 `CounterSnapshot.Counting` travels with the numbers deliberately. Zeroes with
 `counting: false` mean "not measured", and a reader who cannot tell that apart from
 "did not happen" will draw the wrong conclusion from a healthy service.
+
+## One document, one builder
+
+The diagnostics document — every report, a count per status, and the notes about
+counting — is `diag.Overview`, built by `diag.Summarize(reports)`. The dashboard's
+`/diagnostics` endpoint and an embedded MCP endpoint both call it, and `Overview.Headline`
+renders the one-line summary, so the two cannot drift: two hand-written copies had already
+disagreed on a sentence and on whether an `unknown` subsystem was counted in the headline.
+
+`diag.HumanDuration` and `diag.Count` format the numbers a summary line puts next to words
+(`2m05s`, `1,234,567`); every number in a `Detail` map stays a plain number.
 
 ## See also
 

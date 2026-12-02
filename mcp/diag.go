@@ -39,6 +39,7 @@ package mcp
 
 import (
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 
@@ -69,6 +70,14 @@ func registerDiagnostics(s *Server, cfg InProcessConfig) {
 func probe(s *Server, cfg InProcessConfig) diag.Report {
 	if s == nil || s.inner == nil {
 		return diag.Off("no embedded MCP endpoint is running; start one with " +
+			"mcp.StartInProcess(app, cfg)")
+	}
+
+	// A stopped endpoint is not a running one with stale numbers. The probe holds the
+	// server it was registered with for as long as the process lives, so without this
+	// a closed endpoint kept reporting its address and "N of N tool(s) reachable".
+	if s.stopped.Load() {
+		return diag.Off("the embedded MCP endpoint has stopped serving; start a new one with " +
 			"mcp.StartInProcess(app, cfg)")
 	}
 
@@ -115,6 +124,16 @@ func probe(s *Server, cfg InProcessConfig) diag.Report {
 	if addr := s.inner.Addr(); addr != nil {
 		summary = fmt.Sprintf("MCP endpoint on %s in %s mode, %d of %d tool(s) reachable",
 			addr, mode.String(), reachable, len(tools))
+	}
+
+	// Bound, but Serve has not been called: the port accepts connections and nothing
+	// answers them, so every client times out. StartInProcess returns before serving
+	// begins on purpose — Serve is the call that goes in a goroutine — which makes
+	// forgetting it an easy mistake that nothing else reports.
+	if !s.serving.Load() {
+		return diag.Degraded(summary+" — bound, but Serve has not been called, so nothing answers requests", detail).
+			WithNotes(append(notes, "StartInProcess only binds the port. Call (*Server).Serve, usually in a "+
+				"goroutine beside app.Run, or use ServeInProcess, which does both.")...)
 	}
 
 	// Degraded, not off: the endpoint is running and answering, and a caller whose
@@ -204,14 +223,19 @@ func originCheckDisabled(origins []string) bool {
 
 // isLoopbackHost reports whether a bind host keeps the endpoint off the network.
 //
-// A string comparison rather than a net.IP check because this is the value the
-// caller configured, not a resolved address, and the three spellings below are what
-// a configuration actually contains. Anything else is treated as network-reachable,
-// which is the safe direction for a note that warns.
+// It is the value the caller configured, not a resolved address, so it is judged as
+// written: "localhost", or an IP literal that is a loopback address — any of
+// 127.0.0.0/8 and ::1, bracketed or not. It used to be exactly three spellings, so
+// "127.0.0.2" and "[::1]" were reported as "reachable from the network" on an
+// endpoint bound to loopback, which teaches a reader to ignore the note on the one
+// day it is true. Anything that is not clearly loopback — a hostname, an unspecified
+// address — is treated as network-reachable, which is the safe direction for a note
+// that warns.
 func isLoopbackHost(host string) bool {
-	switch host {
-	case "127.0.0.1", "localhost", "::1":
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if strings.EqualFold(h, "localhost") {
 		return true
 	}
-	return false
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }

@@ -160,7 +160,7 @@ func probe() diag.Report {
 	}
 	if last.Err != nil {
 		return diag.Degraded(fmt.Sprintf("the last migration operation failed: %s %s: %v",
-			last.Operation, humanAgo(last.At), last.Err), detail).
+			last.Operation, humanAgo(last.At), diag.Redact(last.Err.Error())), detail).
 			WithNotes(append(notes, "A failed migration leaves the schema in whatever state the "+
 				"last committed transaction produced. The process is still running and serving "+
 				"requests against that schema.")...)
@@ -179,7 +179,9 @@ func describeRun(r *runRecord) map[string]any {
 		"ok":        r.Err == nil,
 	}
 	if r.Err != nil {
-		out["error"] = r.Err.Error()
+		// A driver's error often repeats the address it was given, and an address is
+		// often a DSN with the password in it.
+		out["error"] = diag.Redact(r.Err.Error())
 	}
 	return out
 }

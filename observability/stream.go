@@ -23,6 +23,10 @@ type signalStream struct {
 	subs map[uint64]*subscriber
 	seq  atomic.Uint64
 
+	// live mirrors len(subs) so Publish can learn that nobody is listening with one
+	// atomic load, before it spends an allocation on a copy nobody will read.
+	live atomic.Int32
+
 	dropped atomic.Uint64
 	closed  atomic.Bool
 }
@@ -41,14 +45,19 @@ func newSignalStream() *signalStream {
 func (s *signalStream) subscribe() (<-chan Signal, func()) {
 	sub := &subscriber{ch: make(chan Signal, subscriberBuffer)}
 
+	// The closed check is made under the lock that close takes to drain the map.
+	// Made before it, a subscribe that raced a close could pass the check, lose the
+	// lock to close, and then insert itself into the map close had already emptied:
+	// a channel nothing would ever close, and a reader blocked on it for good.
+	s.mu.Lock()
 	if s.closed.Load() {
+		s.mu.Unlock()
 		close(sub.ch)
 		return sub.ch, func() {}
 	}
-
 	id := s.seq.Add(1)
-	s.mu.Lock()
 	s.subs[id] = sub
+	s.live.Add(1)
 	s.mu.Unlock()
 
 	return sub.ch, func() { s.remove(id) }
@@ -58,13 +67,19 @@ func (s *signalStream) subscribe() (<-chan Signal, func()) {
 func (s *signalStream) remove(id uint64) {
 	s.mu.Lock()
 	sub := s.subs[id]
-	delete(s.subs, id)
+	if sub != nil {
+		delete(s.subs, id)
+		s.live.Add(-1)
+	}
 	s.mu.Unlock()
 
 	if sub != nil {
 		sub.once.Do(func() { close(sub.ch) })
 	}
 }
+
+// hasSubscribers reports whether anything is listening, without taking the lock.
+func (s *signalStream) hasSubscribers() bool { return s.live.Load() > 0 }
 
 // publish delivers sig to every subscriber, skipping any that is full.
 func (s *signalStream) publish(sig Signal) {
@@ -92,6 +107,7 @@ func (s *signalStream) close() {
 	s.mu.Lock()
 	subs := s.subs
 	s.subs = make(map[uint64]*subscriber)
+	s.live.Store(0)
 	s.mu.Unlock()
 
 	for _, sub := range subs {

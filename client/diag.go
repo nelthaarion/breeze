@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nelthaarion/breeze/v2/diag"
 )
@@ -86,14 +87,33 @@ var lastFailure atomic.Pointer[failure]
 // diagnostics endpoint should not become a way to move it.
 const maxFailureLen = 300
 
+// maxStoredFailureLen is how much of an error message is kept until someone reads it.
+// It is larger than what is shown on purpose: the message is redacted and only then
+// cut to maxFailureLen, so a credential that straddles the displayed length is seen
+// whole by the redaction instead of being cut in half and leaving its first characters
+// behind. The redaction runs when a report is built, not here, because this runs on
+// every failed request — and in an outage that is thousands a second.
+const maxStoredFailureLen = 2048
+
+// clipRunes shortens s to at most n bytes without cutting a multi-byte character in
+// half. Slicing at a byte offset produced invalid UTF-8 whenever the cut fell inside
+// a character, which the JSON encoder then replaced with U+FFFD in the middle of the
+// message an operator was reading to find out why requests were failing.
+func clipRunes(s string, n int) (string, bool) {
+	if len(s) <= n {
+		return s, false
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n], true
+}
+
 func noteFailure(err error) {
 	if !diag.CountersEnabled() {
 		return
 	}
-	msg := err.Error()
-	if len(msg) > maxFailureLen {
-		msg = msg[:maxFailureLen] + "..."
-	}
+	msg, _ := clipRunes(err.Error(), maxStoredFailureLen)
 	lastFailure.Store(&failure{at: time.Now(), msg: msg})
 }
 
@@ -183,7 +203,14 @@ func buildReport(f outboundFacts) diag.Report {
 		detail["last"] = r.Last
 	}
 	if f.lastFailure != nil {
-		detail["last_failure"] = f.lastFailure.msg
+		// The error of a failed request names the URL it was sent to, and a URL can
+		// carry a credential (?api_key=…). This report is served by endpoints that may
+		// be unauthenticated, so the message is redacted first and cut second.
+		msg, cut := clipRunes(diag.Redact(f.lastFailure.msg), maxFailureLen)
+		if cut {
+			msg += "..."
+		}
+		detail["last_failure"] = msg
 		detail["last_failure_at"] = f.lastFailure.at.UTC().Format(time.RFC3339)
 	}
 

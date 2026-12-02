@@ -41,6 +41,10 @@ type Query struct {
 
 	// Newest returns the most recent matches rather than the oldest.
 	Newest bool
+
+	// needle is NameContains lower-cased once by Find, so matching a thousand
+	// retained signals does not lower-case the query a thousand times.
+	needle string
 }
 
 // matches reports whether s satisfies the query.
@@ -51,9 +55,14 @@ func (q Query) matches(s Signal) bool {
 	if q.Source != "" && s.Source != q.Source {
 		return false
 	}
-	if q.NameContains != "" &&
-		!strings.Contains(strings.ToLower(s.Name), strings.ToLower(q.NameContains)) {
-		return false
+	if q.NameContains != "" {
+		needle := q.needle
+		if needle == "" {
+			needle = strings.ToLower(q.NameContains)
+		}
+		if !strings.Contains(strings.ToLower(s.Name), needle) {
+			return false
+		}
 	}
 	if !q.Since.IsZero() && s.Time.Before(q.Since) {
 		return false
@@ -78,6 +87,7 @@ func (q Query) matches(s Signal) bool {
 
 // Find returns the retained signals matching q.
 func (c *Collector) Find(q Query) []Signal {
+	q.needle = strings.ToLower(q.NameContains)
 	all := c.ring.Snapshot()
 
 	out := make([]Signal, 0, min(len(all), max(q.Limit, 16)))
@@ -108,20 +118,23 @@ func (c *Collector) Find(q Query) []Signal {
 	return out
 }
 
+// Oldest returns the oldest signal still retained. Together with [Collector.Len] it
+// says how far back the buffer reaches, which is what a reader needs to know before
+// treating "nothing failed" as an answer: the buffer holds a window, not a history.
+func (c *Collector) Oldest() (Signal, bool) { return c.ring.Oldest() }
+
 // Recent returns the n most recent signals, newest first.
 func (c *Collector) Recent(n int) []Signal {
 	return c.Find(Query{Limit: n, Newest: true})
 }
 
 // ByID returns the retained signal with the given observability id.
+//
+// It scans the buffer in place from the newest end. It used to copy the whole
+// buffer first, so asking for one signal cost an allocation the size of every
+// retained signal.
 func (c *Collector) ByID(id uint64) (Signal, bool) {
-	all := c.ring.Snapshot()
-	for i := len(all) - 1; i >= 0; i-- {
-		if all[i].ID == id {
-			return all[i], true
-		}
-	}
-	return Signal{}, false
+	return c.ring.FindLast(func(s *Signal) bool { return s.ID == id })
 }
 
 // Slowest returns the n slowest retained signals, slowest first.
@@ -154,21 +167,57 @@ func (c *Collector) TopNames(n int) []Metric {
 //
 // It is computed from the ring buffer, so a window longer than the
 // retained history under-reports rather than misreports.
+//
+// A signal counts when it *finished* inside the window — its start plus its
+// duration — because that is when it was published, and the buffer is ordered by
+// publication. This used to compare the start time and stop at the first signal
+// that began before the window. A long-running unit (a workflow that took five
+// minutes) is published now but began long ago; walking back from the newest end,
+// the first one of those ended the count, and every signal behind it, however
+// recent, was left out. The rate dropped for exactly as long as slow work kept
+// finishing.
 func (c *Collector) Rate(window time.Duration) float64 {
 	if window <= 0 {
 		return 0
 	}
 	cutoff := time.Now().Add(-window)
-	all := c.ring.Snapshot()
-
-	n := 0
-	for i := len(all) - 1; i >= 0; i-- {
-		if all[i].Time.Before(cutoff) {
-			break
-		}
-		n++
-	}
+	n := c.ring.Count(func(s *Signal) bool {
+		return !s.Time.Add(s.Duration).Before(cutoff)
+	})
 	return float64(n) / window.Seconds()
+}
+
+// Failing returns every name that has failed at least once, worst first: highest
+// failure rate, then most failures, then name. n > 0 caps the list.
+//
+// Unlike [Collector.TopNames] it is not limited to the busiest names. A page or a
+// tool built from the top fifty by count shows a rarely-called operation that
+// always fails only if fifty busier ones happen to be quieter, which is the wrong
+// way round for a list that exists to say what is broken.
+func (c *Collector) Failing(n int) []Metric {
+	all := c.Metrics()
+	out := all[:0]
+	for _, m := range all {
+		if m.Failed > 0 {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if ri, rj := out[i].FailureRate(), out[j].FailureRate(); ri != rj {
+			return ri > rj
+		}
+		if out[i].Failed != out[j].Failed {
+			return out[i].Failed > out[j].Failed
+		}
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Source < out[j].Source
+	})
+	if n > 0 && len(out) > n {
+		out = out[:n]
+	}
+	return out
 }
 
 // Clear discards the retained signals. Metrics and the graph are kept, so
@@ -180,12 +229,17 @@ func (c *Collector) Reset() {
 	c.ring.Clear()
 
 	c.mu.Lock()
-	c.metrics = make(map[string]*metric)
-	c.total = Stats{}
+	c.metrics = make(map[nodeKey]*metric)
 	c.mu.Unlock()
 
+	c.totals.signals.Store(0)
+	c.totals.failed.Store(0)
+	c.totals.cancelled.Store(0)
+	c.totals.async.Store(0)
+	c.totals.children.Store(0)
+	c.totals.executed.Store(0)
+
 	c.idxMu.Lock()
-	c.index = make(map[string]*indexedNode)
-	c.childCounts = make(map[uint64]int)
+	c.index = make(map[nodeKey]*indexedNode)
 	c.idxMu.Unlock()
 }

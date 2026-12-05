@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -147,8 +148,12 @@ func TestLogFanoutReadsEveryLogTab(t *testing.T) {
 	askedMu.Lock()
 	askedTabs := append([]string(nil), asked...)
 	askedMu.Unlock()
-	if want := strings.Join(fanoutLogTabs, ","); strings.Join(askedTabs, ",") != want {
-		t.Errorf("asked for tabs %v, want every one of %s", askedTabs, want)
+	// The tabs are requested together, so only the set is meaningful, not the order.
+	wantTabs := append([]string(nil), fanoutLogTabs...)
+	sort.Strings(askedTabs)
+	sort.Strings(wantTabs)
+	if strings.Join(askedTabs, ",") != strings.Join(wantTabs, ",") {
+		t.Errorf("asked for tabs %v, want every one of %v", askedTabs, wantTabs)
 	}
 	if len(got.Sources) != 1 || got.Sources[0].Count != 2 {
 		t.Errorf("sources = %+v, want one service that contributed both lines", got.Sources)

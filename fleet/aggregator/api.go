@@ -62,11 +62,18 @@ func (a *Aggregator) ingestSpans(ctx *breeze.Context) error {
 		writeJSON(ctx, 400, map[string]string{"error": "malformed span batch"})
 		return nil
 	}
-	if err := a.AcceptSpans(spans); err != nil {
-		writeJSON(ctx, 400, map[string]string{"error": err.Error()})
+	n, err := a.acceptSpans(spans)
+	if err != nil {
+		status := 400
+		if errors.Is(err, ErrBatchTooLarge) {
+			// 413 rather than 400: the Tracer treats it as "send fewer spans at a
+			// time" and retries smaller, instead of discarding the batch.
+			status = 413
+		}
+		writeJSON(ctx, status, map[string]string{"error": err.Error()})
 		return nil
 	}
-	writeJSON(ctx, 202, map[string]int{"accepted": len(spans)})
+	writeJSON(ctx, 202, map[string]int{"accepted": n, "duplicates": len(spans) - n})
 
 	return nil
 }
@@ -74,19 +81,41 @@ func (a *Aggregator) ingestSpans(ctx *breeze.Context) error {
 // AcceptSpans validates and stores one transport-independent batch. HTTP,
 // in-process events, WebSocket, and optional transports all converge here so
 // validation and topology accounting cannot drift by protocol.
+//
+// A batch with any structurally invalid span is refused whole; a batch with too
+// many spans is refused with ErrBatchTooLarge. Within a valid batch every span is
+// bounded by sanitizeSpan, and a span the store already holds is recognised and
+// skipped, so a retried batch is idempotent.
 func (a *Aggregator) AcceptSpans(spans []fleet.Span) error {
+	_, err := a.acceptSpans(spans)
+	return err
+}
+
+// acceptSpans is AcceptSpans that also reports how many spans were new.
+func (a *Aggregator) acceptSpans(spans []fleet.Span) (int, error) {
+	if len(spans) > maxSpansPerBatch {
+		return 0, ErrBatchTooLarge
+	}
 	for i := range spans {
 		if !spans[i].Valid() {
-			return errors.New("invalid span identity at index " + strconv.Itoa(i))
+			return 0, errors.New("invalid span identity at index " + strconv.Itoa(i))
 		}
 	}
 
 	now := time.Now()
+
+	// Bound every field before anything else sees the span. A copy is made, so the
+	// caller's slice is left as it was handed in.
+	clean := make([]fleet.Span, len(spans))
+	for i := range spans {
+		clean[i] = sanitizeSpan(spans[i], now)
+	}
+
 	// Index this batch before storing it. A flush may contain parent and child
 	// spans together in either order; parent resolution must not depend on
 	// which span happens to be iterated first.
 	batchServices := make(map[string]map[string]string)
-	for _, span := range spans {
+	for _, span := range clean {
 		services := batchServices[span.TraceID]
 		if services == nil {
 			services = make(map[string]string)
@@ -94,30 +123,37 @@ func (a *Aggregator) AcceptSpans(spans []fleet.Span) error {
 		}
 		services[span.SpanID] = span.Service
 	}
-	for _, span := range spans {
-		a.store.Add(span, now)
-	}
-	// Resolve parent services after the whole batch is stored, then account
-	// only the newly-arrived spans. Re-observing the complete trace here would
-	// inflate topology call/error counters every time another batch arrived.
-	byTrace := make(map[string]map[string]string, len(spans))
-	for _, span := range spans {
-		services, exists := byTrace[span.TraceID]
-		if !exists {
-			services = make(map[string]string, len(batchServices[span.TraceID]))
-			if tr, found := a.store.Trace(span.TraceID); found {
-				for _, root := range tr.Roots {
-					collectSpanServices(root, services)
-				}
-			}
-			for id, service := range batchServices[span.TraceID] {
+
+	// Resolve each trace's already-stored spans once per batch. Asking the store
+	// for the whole assembled trace to learn "which service owns this span id" sorted
+	// and linked every span of it, twice per batch; the lighter question is answered
+	// without that.
+	byTrace := make(map[string]map[string]string, len(batchServices))
+	for traceID, inBatch := range batchServices {
+		services := make(map[string]string, len(inBatch))
+		if stored, found := a.storedServices(traceID); found {
+			for id, service := range stored {
 				services[id] = service
 			}
-			byTrace[span.TraceID] = services
 		}
+		for id, service := range inBatch {
+			services[id] = service
+		}
+		byTrace[traceID] = services
+	}
+
+	// Account only the spans the store did not already hold. Re-observing the
+	// complete trace here would inflate topology call/error counters every time
+	// another batch arrived, and a retried batch would count twice.
+	added := 0
+	for _, span := range clean {
+		if !a.addSpan(span, now) {
+			continue
+		}
+		added++
 		parentService := ""
 		if span.ParentSpanID != "" {
-			parentService = services[span.ParentSpanID]
+			parentService = byTrace[span.TraceID][span.ParentSpanID]
 		}
 		a.topology.Observe(span, parentService, now)
 		a.topology.MarkEdgeSeen(span, parentService, now)
@@ -125,15 +161,59 @@ func (a *Aggregator) AcceptSpans(spans []fleet.Span) error {
 			a.contracts.enqueueSpan(span, parentService)
 		}
 	}
-	for traceID := range byTrace {
-		if tr, found := a.store.Trace(traceID); found {
-			a.topology.ReconcileTrace(tr, now)
+
+	// A parent that arrived after its child leaves the child's edge uncounted;
+	// look for those once per trace, over the stored spans.
+	if added > 0 {
+		for traceID := range byTrace {
+			a.reconcileTrace(traceID, now)
+		}
+		if a.hub != nil {
+			a.hub.traceEvent(clean)
 		}
 	}
-	if a.hub != nil {
-		a.hub.traceEvent(spans)
+	return added, nil
+}
+
+// addSpan stores a span and reports whether it was new. Stores that cannot tell
+// (an external SpanStore) are treated as always adding, which is the behaviour
+// before duplicate detection existed.
+func (a *Aggregator) addSpan(span fleet.Span, now time.Time) bool {
+	if adder, ok := a.store.(spanAdder); ok {
+		return adder.AddSpan(span, now)
 	}
-	return nil
+	a.store.Add(span, now)
+	return true
+}
+
+// storedServices returns span id → service for what the store already holds of a
+// trace.
+func (a *Aggregator) storedServices(traceID string) (map[string]string, bool) {
+	if r, ok := a.store.(traceReader); ok {
+		return r.SpanServices(traceID)
+	}
+	tr, found := a.store.Trace(traceID)
+	if !found {
+		return nil, false
+	}
+	services := make(map[string]string)
+	for _, root := range tr.Roots {
+		collectSpanServices(root, services)
+	}
+	return services, true
+}
+
+// reconcileTrace counts the edges of a trace that were waiting for a parent.
+func (a *Aggregator) reconcileTrace(traceID string, now time.Time) {
+	if r, ok := a.store.(traceReader); ok {
+		if ds, found := r.TraceDigests(traceID); found {
+			a.topology.reconcileDigests(ds, now)
+		}
+		return
+	}
+	if tr, found := a.store.Trace(traceID); found {
+		a.topology.ReconcileTrace(tr, now)
+	}
 }
 
 func collectSpanServices(node *SpanNode, dst map[string]string) {
@@ -170,6 +250,7 @@ func (a *Aggregator) AcceptHeartbeat(hb fleet.Heartbeat) error {
 	if hb.Service == "" {
 		return errors.New("heartbeat service is required")
 	}
+	hb = sanitizeHeartbeat(hb)
 	a.registry.Observe(hb, time.Now())
 	if a.contracts != nil {
 		a.contracts.enqueueSchema(hb)

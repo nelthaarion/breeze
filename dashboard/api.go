@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -728,7 +729,10 @@ func (c *Collector) handleFleetProxy(ctx *breeze.Context) error {
 		u += "?" + raw
 	}
 	shown := redactURL(base)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
+
+	reqCtx, cancel := context.WithTimeout(context.Background(), fleetProxyTimeout(path))
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
 	if err != nil {
 		ctx.Status(502)
 		return ctx.JSON(map[string]any{"error": "fleet aggregator unreachable", "url": shown})
@@ -736,22 +740,35 @@ func (c *Collector) handleFleetProxy(ctx *breeze.Context) error {
 	if c.cfg.FleetAggregatorUsername != "" && c.cfg.FleetAggregatorPassword != "" {
 		req.SetBasicAuth(c.cfg.FleetAggregatorUsername, c.cfg.FleetAggregatorPassword)
 	}
-	client := http.Client{
-		Timeout: 2 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Do(req)
+	resp, err := c.fleetClient().Do(req)
 	if err != nil {
 		ctx.Status(502)
 		return ctx.JSON(map[string]any{"error": "fleet aggregator unreachable", "url": shown})
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+
+	// The aggregator refused the dashboard's own credentials. That must not reach the browser
+	// as a 401: the SPA answers every 401 by sending the user to the login page, which accepts
+	// their (valid) session and returns them here, to the same 401 — a login loop that never
+	// says what is wrong. It is a gateway problem, reported as one.
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		ctx.Status(502)
+		return ctx.JSON(map[string]any{
+			"error": "fleet aggregator rejected the dashboard's credentials (check fleet_aggregator_username and fleet_aggregator_password)",
+			"url":   shown,
+		})
+	}
+
+	// One byte past the limit is read so that an answer over it is recognised: truncating
+	// at the limit passed on a cut-off document that the browser then failed to parse.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, fleetProxyMaxBody+1))
 	if err != nil {
 		ctx.Status(502)
 		return ctx.JSON(map[string]any{"error": "fleet aggregator response unreadable"})
+	}
+	if len(body) > fleetProxyMaxBody {
+		ctx.Status(502)
+		return ctx.JSON(map[string]any{"error": "fleet aggregator response too large to forward"})
 	}
 	if ct := strings.ToLower(resp.Header.Get("Content-Type")); !strings.HasPrefix(ct, "application/json") {
 		ctx.Status(502)
@@ -760,6 +777,60 @@ func (c *Collector) handleFleetProxy(ctx *breeze.Context) error {
 	ctx.Res = &breeze.HTTPResponse{Status: resp.StatusCode, Headers: map[string]string{"Content-Type": "application/json"}, Body: body}
 
 	return nil
+}
+
+// fleetProxyMaxBody is the largest aggregator answer the proxy passes on.
+const fleetProxyMaxBody = 8 << 20
+
+// fleetProxyTimeout is how long one proxied request may take.
+//
+// The trace-logs endpoint fans out to every service in the trace, each given two seconds, so
+// it can legitimately take that long plus the aggregator's own margin; every other endpoint
+// answers from memory in milliseconds. One two-second budget for all of them cut the logs
+// request off exactly when a service was slow or down, which is the case that panel is for,
+// and reported it as "aggregator unreachable".
+func fleetProxyTimeout(path string) time.Duration {
+	if strings.HasSuffix(path, "/logs") {
+		return fleetLogsTimeout
+	}
+	return fleetReadTimeout
+}
+
+// The two budgets, variables only so a test need not wait seconds to see one expire.
+var (
+	fleetReadTimeout = 2 * time.Second
+	fleetLogsTimeout = 6 * time.Second
+)
+
+// fleetClient returns the proxy's HTTP client, building it on first use.
+//
+// A client of its own rather than http.DefaultClient: the default transport keeps two idle
+// connections per host, and the Fleet page makes four requests at a time, so every poll
+// closed and reopened connections to the aggregator. Redirects are returned, not followed,
+// so a reply cannot point the dashboard's credentials at some other address.
+func (c *Collector) fleetClient() *http.Client {
+	if cl := c.fleetHTTP.Load(); cl != nil {
+		return cl
+	}
+	cl := &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			MaxIdleConns:          16,
+			MaxIdleConnsPerHost:   8,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: 6 * time.Second,
+			ForceAttemptHTTP2:     true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	if c.fleetHTTP.CompareAndSwap(nil, cl) {
+		return cl
+	}
+	return c.fleetHTTP.Load()
 }
 
 func (c *Collector) handleHealth(ctx *breeze.Context) error {

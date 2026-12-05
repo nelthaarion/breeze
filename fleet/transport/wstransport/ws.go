@@ -71,6 +71,10 @@ type Transport struct {
 	mu     sync.Mutex
 	conn   *wsConn
 	closed bool
+
+	// opDeadline bounds the operation in progress — dial, authenticate, write — as a whole.
+	// Zero outside publish. Guarded by mu.
+	opDeadline time.Time
 }
 
 func New(cfg Config) *Transport {
@@ -145,6 +149,21 @@ func (t *Transport) publish(ctx context.Context, topic string, value any) error 
 		return errors.New("wstransport: transport is closed")
 	}
 
+	// The Tracer gives each export a deadline (ExportTimeout, two seconds by default) and
+	// runs exports and heartbeats on one goroutine. Ignoring it for the transport's own,
+	// longer timeout meant a stalled connection held that goroutine for ten seconds per
+	// step — longer than the aggregator's heartbeat deadline, so the service was marked
+	// down while it was merely waiting on a write. The operation as a whole is bounded by
+	// whichever of the two ends first, not each step separately.
+	t.opDeadline = time.Now().Add(t.timeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(t.opDeadline) {
+		t.opDeadline = dl
+	}
+	defer func() { t.opDeadline = time.Time{} }()
+	if !time.Now().Before(t.opDeadline) {
+		return context.DeadlineExceeded
+	}
+
 	if err := t.sendLocked(frame); err == nil {
 		return nil
 	} else if !t.retryable(err) {
@@ -169,11 +188,24 @@ func (t *Transport) sendLocked(frame []byte) error {
 		}
 		t.conn = conn
 	}
-	if err := t.conn.writeText(frame, t.timeout); err != nil {
+	if err := t.conn.writeText(frame, t.stepTimeout()); err != nil {
 		t.dropLocked()
 		return err
 	}
 	return nil
+}
+
+// stepTimeout is the time the next network step may take: what is left of the current
+// operation's budget, or the transport's own timeout outside an operation. Never zero or
+// negative, which the connection layer would read as "no deadline". Caller holds mu.
+func (t *Transport) stepTimeout() time.Duration {
+	if t.opDeadline.IsZero() {
+		return t.timeout
+	}
+	if rem := time.Until(t.opDeadline); rem > time.Millisecond {
+		return rem
+	}
+	return time.Millisecond
 }
 
 // retryable reports whether err is the kind of failure a reconnect can fix. A
@@ -204,7 +236,7 @@ func (t *Transport) retryable(err error) bool {
 // here rather than assumed: a rejected token must surface as an export error,
 // not as spans that vanish.
 func (t *Transport) connect() (*wsConn, error) {
-	conn, err := dialWS(t.wsURL, t.timeout, t.tlsCfg)
+	conn, err := dialWS(t.wsURL, t.stepTimeout(), t.tlsCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -214,12 +246,12 @@ func (t *Transport) connect() (*wsConn, error) {
 		_ = conn.close()
 		return nil, fmt.Errorf("wstransport: marshal auth: %w", err)
 	}
-	if err := conn.writeText(auth, t.timeout); err != nil {
+	if err := conn.writeText(auth, t.stepTimeout()); err != nil {
 		_ = conn.close()
 		return nil, err
 	}
 
-	reply, err := conn.readText(t.timeout)
+	reply, err := conn.readText(t.stepTimeout())
 	if err != nil {
 		_ = conn.close()
 		// The hub closes with a policy-violation rather than replying when the

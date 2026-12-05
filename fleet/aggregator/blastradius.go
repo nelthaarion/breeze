@@ -173,7 +173,6 @@ func ComputeBlastRadius(g *TopologyGraph, service string, rate float64, calls ui
 			if _, seen := visited[caller]; seen {
 				continue
 			}
-			visited[caller] = struct{}{}
 
 			// A caller is only "affected" if it is actually failing.
 			// A service that calls a broken dependency and degrades
@@ -182,6 +181,8 @@ func ComputeBlastRadius(g *TopologyGraph, service string, rate float64, calls ui
 			// overstate the incident and erode trust in the banner.
 			callerRate, callerCalls := g.WindowedErrorRate(caller, now)
 			if callerCalls == 0 || callerRate == 0 {
+				// Healthy whichever dependency is asked about, so this is settled.
+				visited[caller] = struct{}{}
 				continue
 			}
 
@@ -192,8 +193,13 @@ func ComputeBlastRadius(g *TopologyGraph, service string, rate float64, calls ui
 			// cause of the caller's failures.
 			edgeRate, edgeCalls := g.EdgeWindowedErrorRate(caller, cur.service, now)
 			if edgeCalls == 0 {
+				// No recent traffic on this particular edge. That says nothing about the
+				// caller's other dependencies, so it is not marked visited: marking it
+				// hid a failing caller from the walk whenever the first dependency it
+				// was reached through happened to be an idle edge.
 				continue
 			}
+			visited[caller] = struct{}{}
 
 			// Attributed share is capped at the caller's own error
 			// rate: the dependency cannot be responsible for more

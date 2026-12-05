@@ -40,7 +40,7 @@ var S = {
   apiFilter: '',
   dbTable: null,
   dbState: {page:1, pageSize:50, search:''},
-  fleet: {cursor:'', hasMore:false, loading:false, traces:[], topology:null, services:[], incidents:[], playback:null},
+  fleet: {cursor:'', hasMore:false, loading:false, paged:false, traces:[], topology:null, services:[], incidents:[], violations:[], playback:null},
 };
 
 // ─── Utils ─────────────────────────────────────────────────────────────
@@ -294,7 +294,9 @@ function api(path, options){
       // empty state ("No requests yet") as if the server had answered with nothing.
       return r.json().catch(function(){ return null; }).then(function(d){
         var e = failure(r, d);
-        notifyError('Could not load ' + path.split('?')[0] + ': ' + e.message);
+        // quiet is for a panel that is optional: it handles its own failure, and a toast
+        // for it every few seconds would bury the ones that matter.
+        if(!options.quiet) notifyError('Could not load ' + path.split('?')[0] + ': ' + e.message);
         throw e;
       });
     }
@@ -628,7 +630,7 @@ var _fleetLoadController = null;
 function loadFleet(nextPage, signal, refreshOnly){
   // A filter change or explicit reload supersedes the previous Fleet load.
   // Keep the request controller separate from the page controller so both a
-  // new load and leaving the page can cancel all four API requests together.
+  // new load and leaving the page can cancel all five API requests together.
   if(_fleetLoadController) _fleetLoadController.abort();
   var controller = new AbortController();
   _fleetLoadController = controller;
@@ -642,38 +644,79 @@ function loadFleet(nextPage, signal, refreshOnly){
   }
   var tag=$('#fleet-tag'), suffix='page_size=40&min_services=2';
   if(tag && tag.value) suffix+='&tag='+encodeURIComponent(tag.value);
+  // A refresh asks for the newest page again and never carries the cursor: the cursor
+  // belongs to the older pages the person has already loaded.
   if(nextPage && S.fleet.cursor) suffix+='&cursor='+encodeURIComponent(S.fleet.cursor);
-  else if(!nextPage && !refreshOnly) S.fleet.cursor='';
+  else if(!nextPage && !refreshOnly){ S.fleet.cursor=''; S.fleet.paged=false; }
   S.fleet.loading=true;
   var requestSignal = controller.signal;
-  var requests = [
+  return Promise.all([
     api('fleet/services', {signal:requestSignal}),
-    api('fleet/topology', {signal:requestSignal})
-  ];
-  if(!refreshOnly) requests.push(api('fleet/traces?'+suffix, {signal:requestSignal}));
-  requests.push(api('fleet/incidents', {signal:requestSignal}));
-  return Promise.all(requests).then(function(v){
+    api('fleet/topology', {signal:requestSignal}),
+    api('fleet/incidents', {signal:requestSignal}),
+    // Contract violations are an extra: an aggregator without the endpoint, or with
+    // validation off, must not take the page down or toast on every poll.
+    api('fleet/violations', {signal:requestSignal, quiet:true}).catch(function(e){
+      if(e && e.name === 'AbortError') throw e;
+      return null;
+    }),
+    // The trace list is part of every load, polls included. The poll used to leave it out,
+    // so a trace that arrived after the page opened never appeared, and one still gaining
+    // spans kept the duration and status it had when first seen — the page looked as if it
+    // only refreshed when the filter changed.
+    api('fleet/traces?'+suffix, {signal:requestSignal})
+  ]).then(function(v){
     if(requestSignal.aborted || _fleetLoadController !== controller) return;
     var dead=$('#fleet-unreachable'); if(dead) dead.style.display='none';
-    S.fleet.services=v[0]||[]; S.fleet.topology=v[1]||{};
-    S.fleet.incidents=v[refreshOnly?2:3]||[];
-    if(!refreshOnly){
-      var page=Array.isArray(v[2])?{traces:v[2],has_more:false}:v[2]||{};
-      S.fleet.hasMore=!!page.has_more; S.fleet.cursor=page.next_cursor||'';
-      if(nextPage) S.fleet.traces=S.fleet.traces.concat(page.traces||[]); else S.fleet.traces=page.traces||[];
+    S.fleet.services=v[0]||[]; S.fleet.topology=v[1]||{}; S.fleet.incidents=v[2]||[];
+    S.fleet.violations=Array.isArray(v[3])?v[3]:[];
+    var page=Array.isArray(v[4])?{traces:v[4],has_more:false}:v[4]||{};
+    var fresh=page.traces||[];
+    if(nextPage){
+      S.fleet.hasMore=!!page.has_more; S.fleet.cursor=page.next_cursor||''; S.fleet.paged=true;
+      S.fleet.traces=S.fleet.traces.concat(fresh);
+    } else if(refreshOnly && S.fleet.paged && fresh.length){
+      // Older pages are on screen: replace the newest page and keep the rest, with the
+      // cursor and "more" flag of the oldest page that was loaded.
+      S.fleet.traces=fleetMergeNewest(fresh, S.fleet.traces);
+    } else {
+      S.fleet.hasMore=!!page.has_more; S.fleet.cursor=page.next_cursor||''; S.fleet.paged=false;
+      S.fleet.traces=fresh;
     }
     renderFleetCards(S.fleet.services,S.fleet.incidents); renderFleetTopology(S.fleet.topology,S.fleet.services); renderFleetTraces(S.fleet.traces);
+    renderFleetViolations(S.fleet.violations);
     var status=$('#fleet-page-status'); if(status) status.textContent=S.fleet.traces.length+' traces loaded';
     var next=$('#fleet-next-page'); if(next) next.style.display=S.fleet.hasMore?'inline-flex':'none';
   }).catch(function(error){
     if(error && error.name === 'AbortError') return;
     if(_fleetLoadController !== controller) return;
     var dead=$('#fleet-unreachable');
-    if(dead){dead.style.display='block';dead.innerHTML='<div class="icon">&#9888;</div>Fleet Aggregator unreachable — check that it is running and the configured URL is correct.';}
+    if(dead){
+      // The dashboard says why when it knows (the aggregator refused its credentials, say);
+      // the generic line is only for the case where it does not.
+      var why = error && error.data && error.data.error ? String(error.data.error) : '';
+      var generic = !why || /unreachable/i.test(why);
+      dead.style.display='block';
+      dead.innerHTML='<div class="icon">&#9888;</div>'+(generic
+        ? 'Fleet Aggregator unreachable — check that it is running and the configured URL is correct.'
+        : 'Fleet Aggregator unavailable — '+escapeHTML(why));
+    }
   }).finally(function(){
     if(signal && parentAbort) signal.removeEventListener('abort', parentAbort);
     if(_fleetLoadController === controller){_fleetLoadController=null; S.fleet.loading=false;}
   });
+}
+// fleetMergeNewest swaps the newest page of an extended trace list for a fresh copy and keeps
+// the older pages already loaded. The aggregator orders traces newest first, ties broken by
+// id descending, so "older" means sorting after the last trace of the fresh page.
+function fleetMergeNewest(fresh, existing){
+  var last = fresh[fresh.length-1], seen = {};
+  fresh.forEach(function(t){ seen[t.trace_id] = true; });
+  var older = existing.filter(function(t){
+    if(seen[t.trace_id]) return false;
+    return t.start_ns < last.start_ns || (t.start_ns === last.start_ns && t.trace_id < last.trace_id);
+  });
+  return fresh.concat(older);
 }
 function renderFleetCards(services,incidents){
   var root=$('#fleet-cards'); if(!root)return;
@@ -682,6 +725,42 @@ function renderFleetCards(services,incidents){
   root.innerHTML='<div class="card"><div class="label">Services</div><div class="value">'+services.length+'</div></div>'+
     '<div class="card"><div class="label">Healthy</div><div class="value">'+up+'</div></div>'+
     '<div class="card"><div class="label">Active incidents</div><div class="value">'+incidents.length+'</div></div>';
+}
+// Contract violations (§9A): payloads that disagree with the service's own OpenAPI schema,
+// grouped by the aggregator so a problem that keeps happening is one row with a count, not a
+// thousand. Newest first, capped, and only redrawn when something changed, so a poll that
+// finds the same list does not repaint a table the person is reading.
+var FLEET_VIOLATION_ROWS = 50;
+function renderFleetViolations(groups){
+  var root=$('#fleet-violations'); if(!root) return;
+  groups = Array.isArray(groups) ? groups.slice() : [];
+  groups.sort(function(a,b){ return num(b.last_seen) - num(a.last_seen); });
+  var shown = groups.slice(0, FLEET_VIOLATION_ROWS);
+  var sig = groups.length + '#' + shown.map(function(g){
+    return [g.trace_id, g.route, g.path, g.rule, g.count, g.last_seen].join('|');
+  }).join(';');
+  var meta=$('#fleet-violations-meta');
+  if(meta) meta.textContent = groups.length ? (groups.length+' distinct'+(groups.length>shown.length?', showing '+shown.length:'')) : '';
+  if(root.dataset.sig === sig) return;
+  root.dataset.sig = sig;
+  if(!shown.length){
+    root.innerHTML = '<div class="empty">No contract violations observed. A service is checked when it publishes an OpenAPI schema and the aggregator has contract validation on.</div>';
+    return;
+  }
+  var rows = shown.map(function(g){
+    var sev = g.severity === 'error' ? 'red' : 'yellow';
+    var span = g.trace_id ? ' title="trace '+escapeHTML(g.trace_id)+'"' : '';
+    return '<tr'+span+'>'+
+      '<td>'+fmtTime(num(g.last_seen)/1000000)+'</td>'+
+      '<td><span class="badge '+sev+'">'+escapeHTML(g.severity||'')+'</span></td>'+
+      '<td>'+escapeHTML(g.caller||'?')+' &rarr; '+escapeHTML(g.callee||'?')+'<br><code>'+escapeHTML(g.route||'')+'</code></td>'+
+      '<td>'+escapeHTML(g.direction||'')+' <code>'+escapeHTML(g.path||'/')+'</code></td>'+
+      '<td>'+escapeHTML(g.rule||'')+'</td>'+
+      '<td>'+escapeHTML(g.expected||'')+'</td>'+
+      '<td>'+escapeHTML(g.observed||'')+'</td>'+
+      '<td>'+num(g.count)+'</td></tr>';
+  }).join('');
+  root.innerHTML = '<div class="table-scroll"><table><thead><tr><th>Last seen</th><th>Severity</th><th>Call</th><th>Where</th><th>Rule</th><th>Expected</th><th>Observed</th><th>Count</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
 }
 // A trace's signature is everything the collapsed summary row shows, plus
 // span_count (a decent proxy for "has this trace grown since last poll").
@@ -723,6 +802,15 @@ function _fleetTraceUpdate(row, t){
     '<code class="fleet-t-id">'+escapeHTML(t.trace_id.slice(0,12))+'…</code>'+
     '<span class="accordion-caret">&#9656;</span>';
   head.onclick = function(){ toggleFleetTrace(row, t.trace_id); };
+  // The body was built from an earlier, smaller version of this trace. Left alone, a header
+  // reading "7 spans" sat over a waterfall of five. Forget the stale detail, and if the
+  // person has the trace open, load it again.
+  if(row.dataset.loaded && row.dataset.spans && row.dataset.spans !== String(num(t.span_count))){
+    row.dataset.loaded = '';
+    row.dataset.spans = '';
+    row._fleetTrace = null;
+    if(row.classList.contains('open')) loadFleetTraceDetail(row, t.trace_id);
+  }
 }
 function renderFleetTraces(traces){
   var body=$('#fleet-traces'); if(!body)return; traces=traces||[];
@@ -757,6 +845,17 @@ function toggleFleetTrace(row, id){
   if(bodyEl) bodyEl.style.display = wasOpen ? 'none' : 'block';
   if(caret) caret.innerHTML = wasOpen ? '&#9656;' : '&#9662;';
   if(wasOpen || !bodyEl || row.dataset.loaded) return;
+  loadFleetTraceDetail(row, id);
+}
+function fleetCountSpans(nodes){
+  var n = 0;
+  (nodes||[]).forEach(function(s){ n += 1 + fleetCountSpans(s && s.children); });
+  return n;
+}
+// loadFleetTraceDetail fills one accordion body with the trace's merged tree.
+function loadFleetTraceDetail(row, id){
+  var bodyEl = $('.accordion-body', row);
+  if(!bodyEl) return;
   row.dataset.loaded = '1';
   api('fleet/traces/'+encodeURIComponent(id), {signal:currentPageSignal()}).then(function(t){
     function stepRow(n,d){
@@ -766,6 +865,8 @@ function toggleFleetTrace(row, id){
       return html;
     }
     row._fleetTrace=t;
+    // What the waterfall was built from, so a poll that finds the trace has grown can tell.
+    row.dataset.spans = String(fleetCountSpans(t.roots));
     bodyEl.innerHTML =
       '<div class="fleet-summary">'+escapeHTML(t.summary||'')+'</div>'+
       '<div class="fleet-play-controls">'+
@@ -774,7 +875,10 @@ function toggleFleetTrace(row, id){
         '<button type="button" data-action="next" title="Next span">Next &#9654;</button>'+ 
         '<label>Speed <select data-action="speed"><option value="1" selected>1x</option><option value="0.5">0.5x</option><option value="0.1">0.1x</option><option value="0.05">0.05x</option><option value="0">0.0x hold</option></select></label>'+ 
       '</div>'+ 
-      '<div class="timeline">'+(t.roots||[]).map(function(r){return stepRow(r,0);}).join('')+'</div>';
+      '<div class="timeline">'+(t.roots||[]).map(function(r){return stepRow(r,0);}).join('')+'</div>'+
+      // Logs are fetched on request, not with the trace: stitching them asks every service in
+      // the trace for its own logs, and most traces are opened without wanting them.
+      '<div class="fleet-logs"><button class="fleet-logs-btn" type="button">Show logs from every service in this trace</button><div class="fleet-logs-body"></div></div>';
     $$('.fleet-play-controls [data-action]', bodyEl).forEach(function(control){
       // Buttons report on click, but a <select> only reports a new value on
       // change. Bound to click it handed back whatever was selected BEFORE
@@ -783,12 +887,51 @@ function toggleFleetTrace(row, id){
       var evt = control.tagName === 'SELECT' ? 'change' : 'click';
       pageOn(control, evt, function(ev){ev.stopPropagation(); fleetPlaybackAction(row, t, control.dataset.action, control.value);});
     });
+    var logsBtn = $('.fleet-logs-btn', bodyEl), logsBody = $('.fleet-logs-body', bodyEl);
+    if(logsBtn && logsBody) pageOn(logsBtn, 'click', function(ev){ ev.stopPropagation(); loadFleetTraceLogs(t.trace_id, logsBody, logsBtn); });
     fleetPlaybackAction(row, t, 'render');
   }).catch(function(error){
     if(error && error.name === 'AbortError') return;
     row.dataset.loaded = '';
     bodyEl.innerHTML = '<div class="empty">Failed to load trace detail</div>';
   });
+}
+// loadFleetTraceLogs asks the aggregator for the logs every service in the trace emitted while
+// handling it, merged by time (§9C.2). One service being down must not hide the others, so the
+// answer carries a status per service and that is shown beside the lines.
+function loadFleetTraceLogs(traceID, target, button){
+  if(target.dataset.state === 'loading') return;
+  target.dataset.state = 'loading';
+  if(button) button.disabled = true;
+  target.innerHTML = '<div class="empty">Loading logs…</div>';
+  api('fleet/traces/'+encodeURIComponent(traceID)+'/logs', {signal:currentPageSignal(), quiet:true}).then(function(r){
+    target.dataset.state = 'done';
+    if(button) button.disabled = false;
+    target.innerHTML = renderFleetLogs(r);
+  }).catch(function(error){
+    if(error && error.name === 'AbortError') return;
+    target.dataset.state = '';
+    if(button) button.disabled = false;
+    var why = error && error.data && error.data.error ? String(error.data.error) : (error && error.message) || '';
+    target.innerHTML = '<div class="empty">Could not load logs'+(why?': '+escapeHTML(why):'')+'</div>';
+  });
+}
+function renderFleetLogs(r){
+  r = r || {};
+  if(r.disabled) return '<div class="empty">'+escapeHTML(r.disabled)+'</div>';
+  var sources = (r.sources||[]).map(function(s){
+    return '<span class="badge '+(s.available?'green':'red')+'"'+(s.error?' title="'+escapeHTML(s.error)+'"':'')+'>'+
+      escapeHTML(s.service)+' · '+(s.available ? num(s.count)+' lines' : 'unavailable')+'</span>';
+  }).join(' ');
+  var logs = r.logs||[];
+  var body = logs.length
+    ? '<div class="table-scroll"><table><thead><tr><th>Time</th><th>Service</th><th>Level</th><th>Message</th></tr></thead><tbody>'+
+      logs.map(function(l){
+        return '<tr><td>'+fmtTime(l.time)+'</td><td>'+escapeHTML(l.service)+'</td><td>'+escapeHTML(l.level)+'</td><td><code>'+escapeHTML(l.message)+'</code></td></tr>';
+      }).join('')+'</tbody></table></div>'
+    : '<div class="empty">No service logged anything for this trace.</div>';
+  return '<div class="fleet-log-sources">'+sources+'</div>'+body+
+    (r.truncated ? '<div class="fleet-why">Showing the first lines of each service; some services logged more.</div>' : '');
 }
 function fleetFlattenTrace(trace){
   var out=[];

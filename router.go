@@ -637,6 +637,57 @@ func (r *Router) lookupInto(req *HTTPRequest, out *[maxInlineParams]paramEntry) 
 	return nil, 0, nil, false
 }
 
+// MatchedPattern returns the pattern of the registered route that serves req
+// ("/orders/:id"), or "" when no route matches.
+//
+// It runs the same lookup the request path does, so it always agrees with
+// dispatch about which route won, but it binds no parameters and allocates
+// nothing on a route with only static or inline segments. It exists for
+// observers that want the pattern after the handler has run — fleet tracing
+// labels spans with it — and previously had to rebuild the whole routing table
+// with RoutesInfo and re-match it by hand on every span.
+func (r *Router) MatchedPattern(req *HTTPRequest) string {
+	if r == nil || req == nil {
+		return ""
+	}
+	path := req.Path
+	if len(path) > 0 && path[0] == '/' {
+		path = path[1:]
+	}
+	if len(path) > 0 && path[len(path)-1] == '/' {
+		path = path[:len(path)-1]
+	}
+
+	b := methodBucket(req.Method)
+	idx := &r.byMethod[b]
+
+	if idx.static != nil {
+		if len(idx.staticList) > 0 {
+			for i := range idx.staticList {
+				if idx.staticList[i].key == path {
+					return idx.staticList[i].rt.pattern
+				}
+			}
+		} else if rt := idx.static[path]; rt != nil {
+			return rt.pattern
+		}
+	}
+
+	var segBuf [16]string
+	reqSegments := splitPathSegments(path, &segBuf)
+
+	var rt *route
+	if b == bucketOther {
+		rt = idx.scan(req.Method, reqSegments)
+	} else if idx.root != nil {
+		rt, _ = idx.root.match(reqSegments, 0, nil, maxRouteOrder)
+	}
+	if rt == nil {
+		return ""
+	}
+	return rt.pattern
+}
+
 // Find matches the incoming request to a registered route.
 //
 // Performance decisions:

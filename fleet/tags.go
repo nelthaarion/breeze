@@ -21,8 +21,11 @@ package fleet
 // every downstream call, which is exactly why the caps below are not optional.
 
 import (
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nelthaarion/breeze/v2"
 )
@@ -62,10 +65,16 @@ const ctxStateKey = "breeze.fleet.state"
 // requestState is everything fleet knows about the in-flight request.
 //
 // Created by fleet.Middleware (§5.1), read by Tag and by the outgoing-propagation
-// helpers, and consumed when the span is emitted. It is owned by exactly one
-// request on one goroutine, which is what lets Tag mutate the maps below without
-// a lock — see the note on baggage in tag().
+// helpers, and consumed when the span is emitted. It belongs to one request, but
+// a handler is free to fan out (errgroup, a worker pool) and call fleet.Tag or
+// fleet.Inject from the goroutines it starts, so mu guards the maps below: an
+// unsynchronised map write there is a fatal "concurrent map writes" that no
+// recover can catch, which would turn a tracing helper into a process crash.
 type requestState struct {
+	// mu guards baggage and tags. Uncontended in the normal single-goroutine
+	// request, where it costs a few nanoseconds.
+	mu sync.Mutex
+
 	// tc is the inbound trace context: the trace id for the whole journey
 	// and, in ParentSpanID, the *caller's* span id.
 	tc TraceContext
@@ -192,19 +201,20 @@ func Tag(ctx *breeze.Context, key, value string) {
 // place rather than at each call site.
 func (st *requestState) tag(key, value string) {
 	if len(key) > MaxTagKeyBytes {
-		key = key[:MaxTagKeyBytes]
+		key = truncateUTF8(key, MaxTagKeyBytes)
 		tagsTruncated.Add(1)
 	}
 	if len(value) > MaxTagValueBytes {
-		// Byte truncation can split a multi-byte rune. That is
-		// acceptable here: the value is display/search data, not
-		// something re-parsed, and trimming to a rune boundary would
-		// cost a scan on every oversized tag to save a mojibake
-		// character at the very end of a value already too long to be
-		// read in full.
-		value = value[:MaxTagValueBytes]
+		// Cut on a rune boundary: a value split mid-rune is invalid UTF-8,
+		// which JSON encoders either reject or replace, and the tag is
+		// searchable text. Backing up at most three bytes only happens on a
+		// value that is already over the cap.
+		value = truncateUTF8(value, MaxTagValueBytes)
 		tagsTruncated.Add(1)
 	}
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
 
 	if st.tags == nil {
 		// Sized to the cap's small side rather than MaxTagsPerSpan:
@@ -226,7 +236,7 @@ func (st *requestState) tag(key, value string) {
 	//
 	// Baggage.With is the immutable API for callers outside a request, and
 	// it allocates a new map per call by design. Here the map belongs to
-	// exactly one in-flight request on one goroutine, so mutating it in
+	// one in-flight request and is guarded by st.mu, so mutating it in
 	// place is safe and keeps tagging O(1) instead of O(n) per tag. The
 	// size cap is applied when baggage is rendered to a header, not here,
 	// because that is the only point where the byte budget is knowable.
@@ -238,21 +248,58 @@ func (st *requestState) tag(key, value string) {
 
 // tagsSnapshot returns a copy of the tags for embedding in a Span.
 //
-// A copy, because the state is recycled with the request while the span it
-// produced outlives it in a ring buffer and is later serialized by another
-// goroutine. Handing the live map over would let a recycled request mutate a
-// span already queued for export — a data race that would surface as
-// occasional wrong tags on the wrong trace, which is close to impossible to
-// diagnose from the UI.
+// A copy, because the span it produced outlives the request in a ring buffer and
+// is later serialized by another goroutine. Handing the live map over would let
+// a handler goroutine that is still tagging mutate a span already queued for
+// export — a data race that would surface as occasional wrong tags on the wrong
+// trace, which is close to impossible to diagnose from the UI.
+//
+// The strings are cloned as well as the map. A value is whatever the handler
+// passed to Tag, and handlers routinely tag with ctx.Param or a header value,
+// which are views into the connection's read buffer. That buffer is reused for
+// the next request on the connection, so an uncloned tag would rewrite itself
+// into fragments of an unrelated request while the span waits to be exported.
+// Cloning happens here, not in tag(), so only spans that are actually exported
+// pay for it.
 func (st *requestState) tagsSnapshot() map[string]string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	if len(st.tags) == 0 {
 		return nil
 	}
 	out := make(map[string]string, len(st.tags))
 	for k, v := range st.tags {
+		out[strings.Clone(k)] = strings.Clone(v)
+	}
+	return out
+}
+
+// baggageSnapshot returns a copy of the baggage for an outgoing hop, or nil when
+// there is none. A copy because transports render it after this returns, possibly
+// while a handler goroutine is still tagging.
+func (st *requestState) baggageSnapshot() Baggage {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.baggage) == 0 {
+		return nil
+	}
+	out := make(Baggage, len(st.baggage))
+	for k, v := range st.baggage {
 		out[k] = v
 	}
 	return out
+}
+
+// truncateUTF8 shortens s to at most max bytes without splitting a rune.
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for i := 0; i < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(s[cut]); i++ {
+		cut--
+	}
+	return s[:cut]
 }
 
 // stateFrom returns the fleet state attached to ctx, if any.

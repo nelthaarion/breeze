@@ -42,6 +42,14 @@ const (
 )
 
 const (
+	// maxRegistryServices and maxInstancesPerService bound what heartbeats can make the
+	// registry remember. A fleet has tens of services and perhaps hundreds of replicas of
+	// one; without a cap, a sender inventing a service name or instance id per heartbeat
+	// grows the registry — and every snapshot, WebSocket push and Incidents pass over it —
+	// for the five minutes it takes Sweep to forget them.
+	maxRegistryServices    = 1024
+	maxInstancesPerService = 1024
+
 	// maxTombstones bounds the memory of swept services: a fleet that churns names (a pod per
 	// deploy) would otherwise grow the list for ever.
 	maxTombstones = 256
@@ -137,6 +145,74 @@ type ServiceRegistry struct {
 	// tombs remembers the services Sweep deleted, by name, so "forgotten, last seen five minutes
 	// ago" can be answered where an absence would otherwise read as "never existed".
 	tombs map[string]ServiceInfo
+
+	// rejected counts heartbeats from services or instances the registry had no room for.
+	rejected uint64
+}
+
+// Rejected reports how many heartbeats were refused because the registry was full of
+// live services or instances.
+func (r *ServiceRegistry) Rejected() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.rejected
+}
+
+// makeRoomLocked frees one service slot by forgetting the longest-silent service, if
+// any has been silent past ServiceTTL. Live services are never displaced: a flood of
+// new names must not be able to push real services out of their own registry.
+// Caller holds the write lock.
+func (r *ServiceRegistry) makeRoomLocked(now time.Time) bool {
+	cutoff := now.Add(-r.cfg.ServiceTTL)
+	var (
+		victim     string
+		victimLast *instanceState
+	)
+	for name, svc := range r.services {
+		var last *instanceState
+		for _, inst := range svc.instances {
+			if last == nil || inst.lastSeen.After(last.lastSeen) {
+				last = inst
+			}
+		}
+		if last != nil && last.lastSeen.After(cutoff) {
+			continue // live
+		}
+		if victimLast == nil || (last != nil && last.lastSeen.Before(victimLast.lastSeen)) {
+			victim, victimLast = name, last
+		}
+	}
+	if victim == "" {
+		return false
+	}
+	delete(r.services, victim)
+	if victimLast != nil {
+		r.entomb(victim, victimLast, now)
+	}
+	r.changed = true
+	return true
+}
+
+// evictStalestLocked drops the longest-silent instance if it has been silent past ttl.
+func (s *serviceState) evictStalestLocked(ttl time.Duration, now time.Time) bool {
+	cutoff := now.Add(-ttl)
+	var (
+		victim string
+		oldest time.Time
+		found  bool
+	)
+	for id, inst := range s.instances {
+		if inst.lastSeen.After(cutoff) {
+			continue
+		}
+		if !found || inst.lastSeen.Before(oldest) {
+			victim, oldest, found = id, inst.lastSeen, true
+		}
+	}
+	if found {
+		delete(s.instances, victim)
+	}
+	return found
 }
 
 func NewServiceRegistry(cfg Config) *ServiceRegistry {
@@ -172,6 +248,10 @@ func (r *ServiceRegistry) Observe(hb fleet.Heartbeat, now time.Time) {
 
 	svc, ok := r.services[hb.Service]
 	if !ok {
+		if len(r.services) >= maxRegistryServices && !r.makeRoomLocked(now) {
+			r.rejected++
+			return
+		}
 		svc = &serviceState{name: hb.Service, instances: make(map[string]*instanceState, 1)}
 		r.services[hb.Service] = svc
 		r.changed = true
@@ -179,6 +259,10 @@ func (r *ServiceRegistry) Observe(hb fleet.Heartbeat, now time.Time) {
 	}
 	inst, ok := svc.instances[instanceID]
 	if !ok {
+		if len(svc.instances) >= maxInstancesPerService && !svc.evictStalestLocked(r.cfg.ServiceTTL, now) {
+			r.rejected++
+			return
+		}
 		inst = &instanceState{id: instanceID}
 		svc.instances[instanceID] = inst
 		r.changed = true

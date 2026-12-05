@@ -36,7 +36,9 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +64,20 @@ const (
 // names, routes, and hex ids) so the savings above that threshold are large.
 // A single heartbeat is always below it and is therefore never compressed.
 const gzipMinBytes = 1024
+
+// gzipPool reuses compressors. A gzip.Writer carries roughly a megabyte of deflate
+// state, and creating one per export meant a megabyte of garbage every flush
+// interval per service — the GC sawtooth the buffer pool above exists to avoid.
+//
+// BestSpeed rather than the default level: span batches are repetitive enough
+// (service names, routes, hex ids) that the fastest level already removes most of
+// the bytes, at a fraction of the CPU an in-process exporter should spend.
+var gzipPool = sync.Pool{
+	New: func() any {
+		zw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return zw
+	},
+}
 
 // Config configures the transport.
 type Config struct {
@@ -177,7 +193,7 @@ func (t *Transport) ExportSpans(ctx context.Context, addr string, spans []fleet.
 	// The HTTP wire format is the spec's plain JSON array. SpanBatch is only
 	// the in-process events envelope; sending it here makes the aggregator's
 	// transport-neutral ingestion endpoint reject every otherwise valid batch.
-	return t.post(ctx, addr+PathSpans, spans, t.cfg.Gzip)
+	return t.post(ctx, NormalizeAddr(addr)+PathSpans, spans, t.cfg.Gzip)
 }
 
 // ExportHeartbeat POSTs one heartbeat.
@@ -185,7 +201,7 @@ func (t *Transport) ExportSpans(ctx context.Context, addr string, spans []fleet.
 // Never compressed: a heartbeat is a few hundred bytes, so gzip would add
 // framing and a CPU cost to a payload that cannot benefit.
 func (t *Transport) ExportHeartbeat(ctx context.Context, addr string, hb fleet.Heartbeat) error {
-	return t.post(ctx, addr+PathHeartbeat, hb, false)
+	return t.post(ctx, NormalizeAddr(addr)+PathHeartbeat, hb, false)
 }
 
 // post marshals payload and sends it, returning an error for any non-2xx reply.
@@ -214,8 +230,13 @@ func (t *Transport) post(ctx context.Context, url string, payload any, allowGzip
 	if allowGzip && len(body) >= gzipMinBytes {
 		gz := t.bufPool.Get().(*bytes.Buffer)
 		gz.Reset()
-		zw := gzip.NewWriter(gz)
-		if _, err := zw.Write(body); err == nil && zw.Close() == nil {
+		zw := gzipPool.Get().(*gzip.Writer)
+		zw.Reset(gz)
+		_, werr := zw.Write(body)
+		cerr := zw.Close()
+		zw.Reset(io.Discard) // do not keep the pooled buffer alive through the pooled writer
+		gzipPool.Put(zw)
+		if werr == nil && cerr == nil {
 			body = gz.Bytes()
 			compressed = true
 			defer func() {
@@ -248,16 +269,32 @@ func (t *Transport) post(ctx context.Context, url string, payload any, allowGzip
 
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("fleet/httptransport: post %s: %w", url, err)
+		return fmt.Errorf("fleet/httptransport: post %s: %w", redactURL(url), err)
 	}
 
 	// No draining or closing needed here: breeze/client reads the body to
 	// completion before returning, so there is no open reader holding the
 	// connection out of the pool.
 	if !resp.OK() {
-		return &ExportError{StatusCode: resp.Status, URL: url}
+		return &ExportError{StatusCode: resp.Status, URL: redactURL(url)}
 	}
 	return nil
+}
+
+// redactURL drops the userinfo, query and fragment from a URL before it goes
+// into an error. The Tracer logs export errors, and those logs are stored and
+// shown in the dashboard; an aggregator address configured as
+// "http://user:pass@host/fleet?token=..." must not turn every failed export into
+// a line that contains its own credentials.
+func redactURL(raw string) string {
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return "(unparseable aggregator url)"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }
 
 // ExportError reports a non-2xx reply from the aggregator.
@@ -292,6 +329,11 @@ func (e *ExportError) Permanent() bool {
 		return false
 	}
 }
+
+// TooLarge reports whether the aggregator refused the request for its size
+// alone. The Tracer answers that with a smaller batch rather than by dropping
+// spans that would have been accepted individually.
+func (e *ExportError) TooLarge() bool { return e.StatusCode == http.StatusRequestEntityTooLarge }
 
 // NormalizeAddr trims a configured aggregator URL into the form the export paths
 // are appended to.

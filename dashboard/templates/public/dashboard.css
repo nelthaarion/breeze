@@ -638,6 +638,14 @@ pre{background:var(--surface2);padding:14px;border-radius:var(--r-md);overflow:a
 .fleet-page-controls{display:flex;align-items:center;justify-content:center;gap:12px;padding:12px;border-top:1px solid var(--border)}
 .fleet-page-controls button{padding:7px 12px;border:1px solid var(--border-strong);border-radius:var(--r-xs);background:var(--surface2);color:var(--text);cursor:pointer}
 .fleet-page-controls span{font-size:var(--fs-xs);color:var(--text-muted)}
+.fleet-violations td,.fleet-violations th,.fleet-logs td,.fleet-logs th{padding:8px 12px;text-align:left;vertical-align:top;font-size:var(--fs-xs)}
+.fleet-violations code,.fleet-logs code{font-family:var(--mono);font-size:var(--fs-2xs);word-break:break-word;white-space:pre-wrap}
+.fleet-logs{margin-top:14px}
+.fleet-logs-btn{padding:6px 11px;border:1px solid var(--border-strong);border-radius:var(--r-xs);background:var(--surface2);color:var(--text);cursor:pointer}
+.fleet-logs-btn:hover{border-color:var(--primary);color:var(--primary)}
+.fleet-logs-btn:disabled{opacity:.6;cursor:progress}
+.fleet-log-sources{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.fleet-why{margin-top:8px;font-size:var(--fs-xs);color:var(--text-muted)}
 @media(max-width:800px){.accordion-head{grid-template-columns:1fr 1fr 70px 24px}.fleet-t-time,.fleet-t-spans,.fleet-t-id{display:none}}
 .badge{display:inline-block;padding:2px 7px;margin:3px;border-radius:10px;background:var(--surface2);font-size:10px;color:var(--text-dim)}
 

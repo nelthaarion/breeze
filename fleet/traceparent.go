@@ -241,8 +241,21 @@ func ParseBaggage(header string) (Baggage, bool) {
 	if header == "" {
 		return nil, false
 	}
+	// The header comes from whoever called us, so its size is not ours to trust:
+	// without a bound, one request carrying thousands of one-byte entries builds a
+	// thousands-entry map per request. The limits are the W3C Baggage minimums a
+	// receiver must honour. Past the byte limit the header is cut at its last
+	// whole entry, so a value that was truncated mid-way is dropped, not half-kept.
+	if len(header) > maxBaggageHeaderBytes {
+		header = header[:maxBaggageHeaderBytes]
+		i := strings.LastIndexByte(header, ',')
+		if i < 0 {
+			return nil, false
+		}
+		header = header[:i]
+	}
 	var b Baggage
-	for len(header) > 0 {
+	for len(header) > 0 && len(b) < maxBaggageEntries {
 		var entry string
 		if i := strings.IndexByte(header, ','); i >= 0 {
 			entry, header = header[:i], header[i+1:]
@@ -262,9 +275,107 @@ func ParseBaggage(header string) (Baggage, bool) {
 		if b == nil {
 			b = make(Baggage, 4)
 		}
-		b[key] = val
+		b[unescapeBaggage(key)] = unescapeBaggage(val)
 	}
 	return b, b != nil
+}
+
+// Limits on an inbound baggage header (the W3C Baggage minimums).
+const (
+	maxBaggageHeaderBytes = 8192
+	maxBaggageEntries     = 64
+)
+
+const upperHex = "0123456789ABCDEF"
+
+// baggageSafe reports whether c can appear unescaped in a baggage key or value.
+//
+// A value may hold any printable ASCII except space, '"', ',', ';', '\\' and the
+// escape character '%'. A key is narrower, an RFC 7230 token, because '=' and ','
+// would otherwise change how the entry parses. Everything else — control
+// characters, spaces, bytes above 0x7e — is percent-encoded rather than dropped,
+// so the value survives the hop intact.
+func baggageSafe(c byte, key bool) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	case c < 0x21 || c > 0x7e:
+		return false
+	}
+	switch c {
+	case '"', ',', ';', '\\', '%':
+		return false
+	}
+	if key {
+		return strings.IndexByte("!#$&'*+-.^_`|~", c) >= 0
+	}
+	return true
+}
+
+// escapeBaggage percent-encodes the bytes baggageSafe rejects. It returns s
+// itself when nothing needs encoding, which is the case for every ordinary tag.
+//
+// Tag values are application data. One that held a newline used to be copied into
+// the baggage header verbatim, and net/http refuses to send a request whose header
+// value contains one — so tagging with a request parameter let a caller make this
+// service's own downstream calls fail. A comma or '=' had a quieter effect: the
+// receiver split one tag into two.
+func escapeBaggage(s string, key bool) string {
+	clean := true
+	for i := 0; i < len(s); i++ {
+		if !baggageSafe(s[i], key) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s) + 8)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if baggageSafe(c, key) {
+			sb.WriteByte(c)
+			continue
+		}
+		sb.WriteByte('%')
+		sb.WriteByte(upperHex[c>>4])
+		sb.WriteByte(upperHex[c&0x0f])
+	}
+	return sb.String()
+}
+
+// unescapeBaggage reverses escapeBaggage. A '%' that does not start a valid
+// two-digit sequence is kept as written, so a sender that never encoded anything
+// is read exactly as before.
+func unescapeBaggage(s string) string {
+	if strings.IndexByte(s, '%') < 0 {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) && baggageHexVal(s[i+1]) >= 0 && baggageHexVal(s[i+2]) >= 0 {
+			sb.WriteByte(byte(baggageHexVal(s[i+1])<<4 | baggageHexVal(s[i+2])))
+			i += 2
+			continue
+		}
+		sb.WriteByte(s[i])
+	}
+	return sb.String()
+}
+
+func baggageHexVal(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	}
+	return -1
 }
 
 // String renders baggage back to "k1=v1,k2=v2", bounded by
@@ -289,7 +400,11 @@ func (b Baggage) String() string {
 
 	var sb strings.Builder
 	for _, k := range keys {
-		entry := len(k) + 1 + len(b[k]) // k=v
+		if k == "" {
+			continue
+		}
+		ek, ev := escapeBaggage(k, true), escapeBaggage(b[k], false)
+		entry := len(ek) + 1 + len(ev) // k=v
 		if sb.Len() > 0 {
 			entry++ // the joining comma
 		}
@@ -299,9 +414,9 @@ func (b Baggage) String() string {
 		if sb.Len() > 0 {
 			sb.WriteByte(',')
 		}
-		sb.WriteString(k)
+		sb.WriteString(ek)
 		sb.WriteByte('=')
-		sb.WriteString(b[k])
+		sb.WriteString(ev)
 	}
 	return sb.String()
 }

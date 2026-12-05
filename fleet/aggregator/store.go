@@ -23,6 +23,7 @@ import (
 	"encoding/base64"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nelthaarion/go-json-plus"
@@ -66,6 +67,41 @@ type SpanStore interface {
 	Stats() StoreStats
 }
 
+// spanAdder is implemented by stores that can say whether Add stored a new span or
+// recognised one it already held.
+//
+// A tracer whose export timed out re-sends a batch the aggregator had already
+// accepted. Storing those spans twice and counting them twice inflates the
+// topology's call and error figures, and under overload it feeds itself: a slow
+// aggregator times the exports out, the retries add load, and the figures drift
+// further from the truth.
+type spanAdder interface {
+	AddSpan(span fleet.Span, now time.Time) (added bool)
+}
+
+// traceReader is implemented by stores that can answer the questions ingestion asks
+// about a trace without assembling it. Assembly sorts the spans and builds a tree,
+// which is right for a dashboard request and wasteful for "which service owns span
+// X?" asked on every batch: for a 512-span trace it is about 200 microseconds and
+// 300 KB of garbage per call, twice per batch.
+type traceReader interface {
+	// SpanServices maps each stored span id of the trace to its service.
+	SpanServices(id string) (map[string]string, bool)
+	// TraceDigests returns the part of each stored span that edge reconciliation
+	// needs, in no particular order.
+	TraceDigests(id string) ([]spanDigest, bool)
+}
+
+// spanDigest is what edge reconciliation reads from a stored span.
+type spanDigest struct {
+	TraceID      string
+	SpanID       string
+	ParentSpanID string
+	Service      string
+	DurationMs   float64
+	Failed       bool
+}
+
 // TraceQuery filters the trace list (§8.1.5).
 type TraceQuery struct {
 	Service       string
@@ -98,6 +134,10 @@ type StoreStats struct {
 	TracesEvicted uint64 `json:"traces_evicted"`
 	SpansDropped  uint64 `json:"spans_dropped"`
 	SpansRejected uint64 `json:"spans_rejected"`
+
+	// SpansDuplicate counts spans that arrived again after being stored: a retried
+	// batch whose first attempt the aggregator had in fact accepted.
+	SpansDuplicate uint64 `json:"spans_duplicate"`
 }
 
 // shardCount is the number of independently-locked partitions.
@@ -131,10 +171,11 @@ type memStore struct {
 	tagIndex map[string]map[string]struct{}
 
 	stats struct {
-		mu            sync.Mutex
-		tracesEvicted uint64
-		spansDropped  uint64
-		spansRejected uint64
+		mu             sync.Mutex
+		tracesEvicted  uint64
+		spansDropped   uint64
+		spansRejected  uint64
+		spansDuplicate uint64
 	}
 }
 
@@ -172,6 +213,65 @@ type traceEntry struct {
 	// matters most — a fan-out storm is both the cause of the overflow and
 	// the thing someone is trying to debug.
 	dropped int
+
+	// ids is the set of stored span ids, for duplicate detection. Nil while the
+	// trace is small enough that comparing against every span is cheaper than a
+	// map, which is nearly every trace.
+	ids map[uint64]struct{}
+
+	// indexed lists the tag-index keys this trace occupies, so that deleting the
+	// trace removes exactly those. Rebuilding the list from the stored spans
+	// misses tags of spans the circular buffer has since overwritten, which left
+	// index entries pointing at traces that no longer existed.
+	indexed []string
+
+	// sum caches the trace's list row. summarize allocates and walks every span, and
+	// the trace list asks for every trace on every poll; most traces have not changed
+	// since the last one. Cleared under the shard's write lock whenever a span is
+	// appended, so a reader holding the read lock never sees a stale one.
+	sum atomic.Pointer[TraceSummary]
+}
+
+const (
+	// linearDedupeMax is the trace size up to which duplicate detection compares
+	// span ids directly instead of maintaining a set.
+	linearDedupeMax = 8
+
+	// maxIndexedTagsPerTrace bounds the tag-index entries one trace can hold, so
+	// the index stays proportional to the trace count whatever the tags are.
+	maxIndexedTagsPerTrace = 256
+)
+
+// spanKey packs a 16-digit span id into the integer used for duplicate detection.
+// Ids reaching the store have passed Span.Valid, so the mapping is one-to-one.
+func spanKey(id string) uint64 {
+	var v uint64
+	for i := 0; i < len(id) && i < 16; i++ {
+		c := id[i]
+		switch {
+		case c >= '0' && c <= '9':
+			v = v<<4 | uint64(c-'0')
+		case c >= 'a' && c <= 'f':
+			v = v<<4 | uint64(c-'a'+10)
+		default:
+			v <<= 4
+		}
+	}
+	return v
+}
+
+// has reports whether the trace already stores a span with this id.
+func (e *traceEntry) has(key uint64, id string) bool {
+	if e.ids != nil {
+		_, ok := e.ids[key]
+		return ok
+	}
+	for i := range e.spans {
+		if e.spans[i].SpanID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // NewMemStore returns the in-memory store.
@@ -224,6 +324,12 @@ func (s *memStore) shardFor(traceID string) *shard {
 // orderMu before touching a shard, and deleteTrace is only ever called with no
 // shard lock held.
 func (s *memStore) Add(span fleet.Span, now time.Time) {
+	s.AddSpan(span, now)
+}
+
+// AddSpan is Add that reports whether the span was stored. It returns false for
+// an invalid span and for one this trace already holds.
+func (s *memStore) AddSpan(span fleet.Span, now time.Time) bool {
 	// Validation happens here, not only at the HTTP boundary, because every
 	// transport funnels into this method and each one would otherwise need to
 	// remember to validate. An invalid trace id is not a cosmetic problem: an
@@ -233,7 +339,7 @@ func (s *memStore) Add(span fleet.Span, now time.Time) {
 		s.stats.mu.Lock()
 		s.stats.spansRejected++
 		s.stats.mu.Unlock()
-		return
+		return false
 	}
 
 	sh := s.shardFor(span.TraceID)
@@ -241,10 +347,12 @@ func (s *memStore) Add(span fleet.Span, now time.Time) {
 	// Fast path: the trace is already known.
 	sh.mu.Lock()
 	if e, ok := sh.traces[span.TraceID]; ok {
-		s.appendLocked(e, span, now)
+		added := s.appendLocked(e, span, now)
 		sh.mu.Unlock()
-		s.indexTags(span)
-		return
+		if !added {
+			s.noteDuplicate()
+		}
+		return added
 	}
 	sh.mu.Unlock()
 
@@ -263,7 +371,7 @@ func (s *memStore) Add(span fleet.Span, now time.Time) {
 		sh.traces[span.TraceID] = e
 		s.order = append(s.order, span.TraceID)
 	}
-	s.appendLocked(e, span, now)
+	added := s.appendLocked(e, span, now)
 	sh.mu.Unlock()
 
 	var evicted int
@@ -283,13 +391,33 @@ func (s *memStore) Add(span fleet.Span, now time.Time) {
 		s.stats.tracesEvicted += uint64(evicted)
 		s.stats.mu.Unlock()
 	}
-	s.indexTags(span)
+	if !added {
+		s.noteDuplicate()
+	}
+	return added
 }
 
-// appendLocked adds one span to a trace, honouring MaxSpansPerTrace.
+func (s *memStore) noteDuplicate() {
+	s.stats.mu.Lock()
+	s.stats.spansDuplicate++
+	s.stats.mu.Unlock()
+}
+
+// appendLocked adds one span to a trace, honouring MaxSpansPerTrace, and reports
+// whether it was new.
 //
-// Caller holds the trace's shard lock.
-func (s *memStore) appendLocked(e *traceEntry, span fleet.Span, now time.Time) {
+// Caller holds the trace's shard lock. The tag index is updated here, under that
+// lock, and not after releasing it: indexing afterwards left a window in which
+// the trace could be evicted between the append and the indexing, and the late
+// index entry then pointed at a trace nothing would ever remove.
+func (s *memStore) appendLocked(e *traceEntry, span fleet.Span, now time.Time) bool {
+	key := spanKey(span.SpanID)
+	if e.has(key, span.SpanID) {
+		// A retried batch. Deliberately does not refresh lastSeen: replaying old
+		// spans must not keep a finished trace alive.
+		return false
+	}
+
 	if len(e.spans) >= s.cfg.MaxSpansPerTrace {
 		// Overwrite the oldest span in place, advancing a cursor: O(1),
 		// versus the O(MaxSpansPerTrace) memmove a shift-and-append costs
@@ -299,6 +427,9 @@ func (s *memStore) appendLocked(e *traceEntry, span fleet.Span, now time.Time) {
 		// half of this: the later spans of a trace are where the failure
 		// usually is, and a runaway trace is typically a retry loop whose
 		// first hundred spans are identical.
+		if e.ids != nil {
+			delete(e.ids, spanKey(e.spans[e.next].SpanID))
+		}
 		e.spans[e.next] = span
 		e.next = (e.next + 1) % len(e.spans)
 		e.dropped++
@@ -310,28 +441,51 @@ func (s *memStore) appendLocked(e *traceEntry, span fleet.Span, now time.Time) {
 		e.spans = append(e.spans, span)
 	}
 
+	if e.ids != nil {
+		e.ids[key] = struct{}{}
+	} else if len(e.spans) > linearDedupeMax {
+		e.ids = make(map[uint64]struct{}, len(e.spans)*2)
+		for i := range e.spans {
+			e.ids[spanKey(e.spans[i].SpanID)] = struct{}{}
+		}
+	}
+
+	e.sum.Store(nil)
+
 	// lastSeen drives TTL eviction, and is deliberately the arrival time of
 	// the most recent span: a long-running trace must not be swept while its
 	// later hops are still reporting.
 	e.lastSeen = now
+
+	s.indexTagsLocked(e, span)
+	return true
 }
 
-func (s *memStore) deleteTrace(id string) {
+// deleteTrace removes a trace and its tag-index entries unconditionally.
+func (s *memStore) deleteTrace(id string) { s.deleteTraceIf(id, nil) }
+
+// deleteTraceIf removes the trace unless cond is non-nil and reports false for it.
+// cond runs under the shard's write lock, so it sees the trace as no other goroutine
+// can change it: the sweeper decides a trace is idle, and an ingest arriving a
+// moment later must win rather than lose its freshly appended span.
+func (s *memStore) deleteTraceIf(id string, cond func(*traceEntry) bool) bool {
 	sh := s.shardFor(id)
 	sh.mu.Lock()
 	e := sh.traces[id]
+	if e == nil || (cond != nil && !cond(e)) {
+		sh.mu.Unlock()
+		return false
+	}
 	delete(sh.traces, id)
 	sh.mu.Unlock()
 
-	if e == nil {
-		return
-	}
 	// Tag index entries must go with the trace, or the index becomes the one
-	// unbounded structure in a system whose whole storage story is "bounded".
-	s.tagMu.Lock()
-	for _, sp := range e.spans {
-		for k, v := range sp.Tags {
-			key := k + ":" + v
+	// unbounded structure in a system whose whole storage story is "bounded". The
+	// trace is out of the map, so nothing appends to e any more and its indexed
+	// list can be read without the shard lock.
+	if len(e.indexed) > 0 {
+		s.tagMu.Lock()
+		for _, key := range e.indexed {
 			if set, ok := s.tagIndex[key]; ok {
 				delete(set, id)
 				if len(set) == 0 {
@@ -339,12 +493,14 @@ func (s *memStore) deleteTrace(id string) {
 				}
 			}
 		}
+		s.tagMu.Unlock()
 	}
-	s.tagMu.Unlock()
+	return true
 }
 
-// indexTags records this span's tags for tag search (§9C.1).
-func (s *memStore) indexTags(span fleet.Span) {
+// indexTagsLocked records this span's tags for tag search (§9C.1). Caller holds the
+// trace's shard lock; the lock order shard → tagMu is the documented one.
+func (s *memStore) indexTagsLocked(e *traceEntry, span fleet.Span) {
 	if len(span.Tags) == 0 {
 		return
 	}
@@ -352,13 +508,73 @@ func (s *memStore) indexTags(span fleet.Span) {
 	defer s.tagMu.Unlock()
 	for k, v := range span.Tags {
 		key := k + ":" + v
-		set, ok := s.tagIndex[key]
-		if !ok {
+		set := s.tagIndex[key]
+		if set != nil {
+			if _, ok := set[e.id]; ok {
+				continue
+			}
+		}
+		if len(e.indexed) >= maxIndexedTagsPerTrace {
+			// This trace has used its share of the index. Its other spans stay
+			// searchable by the tags already recorded.
+			continue
+		}
+		if set == nil {
 			set = make(map[string]struct{}, 1)
 			s.tagIndex[key] = set
 		}
-		set[span.TraceID] = struct{}{}
+		set[e.id] = struct{}{}
+		e.indexed = append(e.indexed, key)
 	}
+}
+
+// SpanServices maps each span id stored for the trace to its service, without
+// assembling the trace.
+func (s *memStore) SpanServices(id string) (map[string]string, bool) {
+	sh := s.shardFor(id)
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	e, ok := sh.traces[id]
+	if !ok {
+		return nil, false
+	}
+	out := make(map[string]string, len(e.spans))
+	for i := range e.spans {
+		out[e.spans[i].SpanID] = e.spans[i].Service
+	}
+	return out, true
+}
+
+// TraceDigests returns the reconciliation-relevant part of every stored span.
+func (s *memStore) TraceDigests(id string) ([]spanDigest, bool) {
+	sh := s.shardFor(id)
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	e, ok := sh.traces[id]
+	if !ok {
+		return nil, false
+	}
+	out := make([]spanDigest, len(e.spans))
+	for i := range e.spans {
+		sp := &e.spans[i]
+		out[i] = spanDigest{
+			TraceID: sp.TraceID, SpanID: sp.SpanID, ParentSpanID: sp.ParentSpanID,
+			Service: sp.Service, DurationMs: sp.DurationMs, Failed: sp.Failed(),
+		}
+	}
+	return out, true
+}
+
+// cachedSummary returns the trace's list row, computing it only when a span has
+// been appended since the last time. Caller holds the shard's read lock, which is
+// what makes storing the result safe: an append needs the write lock to clear it.
+func cachedSummary(e *traceEntry) TraceSummary {
+	if p := e.sum.Load(); p != nil {
+		return *p
+	}
+	sum := summarize(e)
+	e.sum.Store(&sum)
+	return sum
 }
 
 // Trace assembles and returns one trace.
@@ -431,7 +647,7 @@ func (s *memStore) RecentPage(q TraceQuery) TracePage {
 			sh.mu.RUnlock()
 			continue
 		}
-		sum := summarize(e)
+		sum := cachedSummary(e)
 		sh.mu.RUnlock()
 
 		if matches(sum, q) {
@@ -519,16 +735,22 @@ func (s *memStore) Sweep(now time.Time) int {
 		}
 		sh.mu.RUnlock()
 	}
+	// The idle test is repeated under the write lock: a span may have arrived
+	// between collecting the candidates and deleting them, and a trace that just
+	// received a span is not idle.
+	removed := expired[:0]
 	for _, id := range expired {
-		s.deleteTrace(id)
+		if s.deleteTraceIf(id, func(e *traceEntry) bool { return e.lastSeen.Before(cutoff) }) {
+			removed = append(removed, id)
+		}
 	}
-	if len(expired) > 0 {
-		s.removeFromOrder(expired)
+	if len(removed) > 0 {
+		s.removeFromOrder(removed)
 		s.stats.mu.Lock()
-		s.stats.tracesEvicted += uint64(len(expired))
+		s.stats.tracesEvicted += uint64(len(removed))
 		s.stats.mu.Unlock()
 	}
-	return len(expired)
+	return len(removed)
 }
 
 // removeFromOrder drops swept ids from the eviction queue.
@@ -565,10 +787,11 @@ func (s *memStore) Stats() StoreStats {
 	s.stats.mu.Lock()
 	defer s.stats.mu.Unlock()
 	return StoreStats{
-		Traces:        traces,
-		Spans:         spans,
-		TracesEvicted: s.stats.tracesEvicted,
-		SpansDropped:  s.stats.spansDropped,
-		SpansRejected: s.stats.spansRejected,
+		Traces:         traces,
+		Spans:          spans,
+		TracesEvicted:  s.stats.tracesEvicted,
+		SpansDropped:   s.stats.spansDropped,
+		SpansRejected:  s.stats.spansRejected,
+		SpansDuplicate: s.stats.spansDuplicate,
 	}
 }

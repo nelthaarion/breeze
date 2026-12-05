@@ -112,6 +112,12 @@ func (t *Tracer) probe() diag.Report {
 			"from inside this process — in a container, the host's loopback is not the container's.",
 			m.ExportFails, aggregator))
 	}
+	if t.transport == nil {
+		degraded = true
+		notes = append(notes, "TracerConfig.Transport is nil, so spans are buffered and never exported. "+
+			"fleet cannot default to httptransport itself (that package imports fleet); set "+
+			"Transport: httptransport.New(httptransport.Config{...}).")
+	}
 	if m.SpansRecorded > 0 && m.SpansExported == 0 {
 		degraded = true
 		notes = append(notes, "Spans are being recorded but none has been exported. If this "+

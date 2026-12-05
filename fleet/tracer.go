@@ -14,6 +14,8 @@ package fleet
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +33,17 @@ const (
 	// service that lost its aggregator for an hour resumes exporting within
 	// 30s of it returning, instead of sitting in a multi-minute sleep.
 	maxBackoff = 30 * time.Second
+
+	// maxBatchesPerCycle bounds how many batches one export cycle sends back to
+	// back. A backlog is worked off at wire speed, but a cycle that never ended
+	// would starve the heartbeat that shares this goroutine.
+	maxBatchesPerCycle = 32
+
+	// batchGrowAfter is how many accepted exports follow a size rejection before
+	// the batch size is doubled again. Probing upward after every success would
+	// fail every other export once a limit was found; a run of successes keeps the
+	// cost of rediscovering the limit to one rejected batch in sixteen.
+	batchGrowAfter = 16
 )
 
 // TracerConfig configures a Tracer. The zero value is deliberately *not* usable
@@ -64,7 +77,8 @@ type TracerConfig struct {
 
 	// FlushInterval is how often the background goroutine exports whatever
 	// has accumulated. A batch also goes early once MaxBatchSize is reached,
-	// so this is a latency bound, not a throughput one.
+	// so this is a latency bound, not a throughput one: a backlog of several
+	// batches is exported back to back rather than one batch per interval.
 	FlushInterval time.Duration
 
 	// MaxBatchSize bounds one export. Large batches amortize request
@@ -78,6 +92,10 @@ type TracerConfig struct {
 
 	// SampleRate is §7's fixed rate, applied only at the root span. Errors
 	// are always reported regardless.
+	//
+	// On an enabled Tracer the zero value is a deliberate 0.0: errors only,
+	// successful requests are not traced. Set 1 to trace everything. (A
+	// disabled Tracer ignores the field, so an absent fleet block stays inert.)
 	SampleRate float64
 
 	// RouteResolver maps a request to its registered route pattern, so spans
@@ -174,6 +192,20 @@ type Tracer struct {
 
 	ring *spanRing
 
+	// kick wakes the export goroutine as soon as a full batch is buffered, so
+	// throughput is not capped at MaxBatchSize per FlushInterval. Capacity one:
+	// a pending wake-up already says "work is waiting", more would add nothing.
+	kick chan struct{}
+
+	// batchLimit is the batch size currently in use. It equals MaxBatchSize
+	// except after the aggregator rejected a batch as too large, when it is
+	// halved until exports are accepted again and then grown back.
+	batchLimit atomic.Int64
+
+	// okStreak counts accepted exports since the batch size was last reduced; a
+	// run of them is what justifies probing a larger batch again.
+	okStreak atomic.Int64
+
 	// Counters for the heartbeat's rps/error-rate and for Metrics. Atomics
 	// because requests write them concurrently.
 	spansRecorded atomic.Uint64
@@ -247,6 +279,15 @@ func New(cfg TracerConfig) *Tracer {
 	t.enabled = true
 	t.transport = cfg.Transport
 	t.ring = newSpanRing(cfg.MaxBufferSpans)
+	t.kick = make(chan struct{}, 1)
+	t.batchLimit.Store(int64(cfg.MaxBatchSize))
+	if t.transport == nil {
+		// Spans would be buffered, never exported, and silently dropped as the
+		// ring wrapped. fleet cannot default to httptransport itself (that
+		// package imports fleet), so say so instead of looking healthy.
+		t.logf("warn", "fleet tracing is enabled without a Transport: spans are buffered but never "+
+			"exported. Set TracerConfig.Transport, for example httptransport.New(httptransport.Config{...})")
+	}
 	if t.cfg.InstanceID == "" {
 		// Reuses the trace-id generator: it is already a source of
 		// crypto-random hex of exactly the right shape, and an instance
@@ -293,7 +334,18 @@ func (t *Tracer) RecordSpan(s Span) {
 	if s.Failed() {
 		t.spansErrored.Add(1)
 	}
-	t.ring.push(s)
+	n := t.ring.push(s)
+	// A full batch is waiting: wake the exporter now rather than leaving it for
+	// the next tick, otherwise export throughput is capped at MaxBatchSize per
+	// FlushInterval (200 spans/s by default) and a busy service overflows its
+	// ring while the aggregator is perfectly healthy. Only every MaxBatchSize-th
+	// span signals, so a long backlog costs one non-blocking send per batch.
+	if n >= t.cfg.MaxBatchSize && n%t.cfg.MaxBatchSize == 0 {
+		select {
+		case t.kick <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // noteRequest counts one request for the heartbeat's load figures.
@@ -324,7 +376,7 @@ func (t *Tracer) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return t.flush(ctx)
+	return t.flushAll(ctx)
 }
 
 // run is the single background goroutine: export on one tick, heartbeat on
@@ -347,34 +399,44 @@ func (t *Tracer) run() {
 	var backoff time.Duration
 	var nextAttempt time.Time
 
+	exportCycle := func() {
+		if !nextAttempt.IsZero() && time.Now().Before(nextAttempt) {
+			return
+		}
+		if t.ring.len() == 0 {
+			return
+		}
+		err := t.exportPending()
+		if err != nil {
+			backoff = nextBackoff(backoff)
+			nextAttempt = time.Now().Add(backoff)
+			// Logged once per backoff cycle, not per failure: an
+			// aggregator that is down for an hour would otherwise fill
+			// the log ring buffer with the same line and evict the logs
+			// someone actually needs.
+			var dropped *droppedBatch
+			if errors.As(err, &dropped) {
+				t.logf("error", fmt.Sprintf("fleet dropped %d span(s), the aggregator rejected them and "+
+					"retrying cannot help (next attempt in %s): %v", dropped.n, backoff, dropped.err))
+			} else {
+				t.logf("warn", "fleet span export failed, retrying in "+backoff.String()+": "+err.Error())
+			}
+			return
+		}
+		backoff = 0
+		nextAttempt = time.Time{}
+	}
+
 	for {
 		select {
 		case <-t.stop:
 			return
 
 		case <-flushTick.C:
-			if !nextAttempt.IsZero() && time.Now().Before(nextAttempt) {
-				continue
-			}
-			if t.ring.len() == 0 {
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), t.cfg.ExportTimeout)
-			err := t.flush(ctx)
-			cancel()
-			if err != nil {
-				backoff = nextBackoff(backoff)
-				nextAttempt = time.Now().Add(backoff)
-				// Logged once per backoff cycle, not per failure:
-				// an aggregator that is down for an hour would
-				// otherwise fill the log ring buffer with the
-				// same line and evict the logs someone actually
-				// needs.
-				t.logf("warn", "fleet span export failed, retrying in "+backoff.String()+": "+err.Error())
-				continue
-			}
-			backoff = 0
-			nextAttempt = time.Time{}
+			exportCycle()
+
+		case <-t.kick:
+			exportCycle()
 
 		case <-heartbeatTick.C:
 			ctx, cancel := context.WithTimeout(context.Background(), t.cfg.ExportTimeout)
@@ -384,26 +446,137 @@ func (t *Tracer) run() {
 	}
 }
 
-// flush exports one batch, requeueing it on failure.
+// droppedBatch reports a batch that was discarded because the aggregator
+// rejected it in a way retrying cannot fix. It is an error so the run loop's
+// backoff still applies — a misconfigured token should not be retried at wire
+// speed — but it is distinguishable from a transient failure for logging.
+type droppedBatch struct {
+	n   int
+	err error
+}
+
+func (d *droppedBatch) Error() string { return d.err.Error() }
+func (d *droppedBatch) Unwrap() error { return d.err }
+
+// exportPending sends buffered spans back to back until the ring is empty, a
+// batch fails, or maxBatchesPerCycle is reached.
 //
-// Requeueing is what makes an aggregator restart lossless rather than a hole in
-// the trace history: the spans go back to the front of the ring and are retried,
-// and only overflow (not failure) drops them.
-func (t *Tracer) flush(ctx context.Context) error {
-	if t.transport == nil {
-		return nil
+// Exporting one batch per tick capped throughput at MaxBatchSize/FlushInterval
+// (200 spans per second by default); anything above that overflowed the ring and
+// was dropped even though the aggregator was healthy. Each batch gets its own
+// ExportTimeout so a slow tail does not borrow the budget of the batches before it.
+func (t *Tracer) exportPending() error {
+	for i := 0; i < maxBatchesPerCycle; i++ {
+		select {
+		case <-t.stop:
+			return nil // Close drains the rest with its own deadline.
+		default:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), t.cfg.ExportTimeout)
+		n, err := t.flushBatch(ctx)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if n == 0 || t.ring.len() == 0 {
+			return nil
+		}
 	}
-	spans := t.ring.drain(t.cfg.MaxBatchSize)
-	if len(spans) == 0 {
-		return nil
-	}
-	if err := t.transport.ExportSpans(ctx, t.cfg.AggregatorURL, spans); err != nil {
-		t.exportFails.Add(1)
-		t.ring.requeue(spans)
-		return err
-	}
-	t.spansExported.Add(uint64(len(spans)))
 	return nil
+}
+
+// flushAll exports everything still buffered, for Close. It stops at the first
+// failure or when ctx expires: shutdown is best-effort and must never hang on an
+// aggregator that is itself going away.
+func (t *Tracer) flushAll(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := t.flushBatch(ctx)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+	}
+}
+
+// flushBatch exports one batch and returns how many spans it carried (zero when
+// there was nothing to send or no transport).
+//
+// A transient failure requeues the batch, which is what makes an aggregator
+// restart lossless rather than a hole in the trace history: the spans go back to
+// the front of the ring and are retried, and only overflow drops them. A failure
+// the transport marks Permanent (a bad token, a malformed payload, a wrong URL)
+// is different: retrying would put the same spans back at the head of the ring
+// and block every later batch behind them forever, so the batch is dropped,
+// counted, and reported instead. A batch rejected only for its size is halved
+// and retried, so one oversized span cannot cost the other spans their export.
+func (t *Tracer) flushBatch(ctx context.Context) (int, error) {
+	if t.transport == nil {
+		return 0, nil
+	}
+	spans := t.ring.drain(t.batchSize())
+	if len(spans) == 0 {
+		return 0, nil
+	}
+	err := t.transport.ExportSpans(ctx, t.cfg.AggregatorURL, spans)
+	if err == nil {
+		t.spansExported.Add(uint64(len(spans)))
+		t.noteBatchAccepted()
+		return len(spans), nil
+	}
+	t.exportFails.Add(1)
+
+	var perm interface{ Permanent() bool }
+	if errors.As(err, &perm) && perm.Permanent() {
+		var big interface{ TooLarge() bool }
+		if len(spans) > 1 && errors.As(err, &big) && big.TooLarge() {
+			t.batchLimit.Store(int64(maxInt(1, len(spans)/2)))
+			t.okStreak.Store(0)
+			t.ring.requeue(spans)
+			return 0, err
+		}
+		t.ring.noteDropped(len(spans))
+		return 0, &droppedBatch{n: len(spans), err: err}
+	}
+	t.ring.requeue(spans)
+	return 0, err
+}
+
+// batchSize is the number of spans one export may carry right now.
+func (t *Tracer) batchSize() int {
+	if n := int(t.batchLimit.Load()); n > 0 {
+		return n
+	}
+	return t.cfg.MaxBatchSize
+}
+
+// noteBatchAccepted restores the batch size after a size rejection: every
+// batchGrowAfter accepted exports it doubles, back up to MaxBatchSize.
+func (t *Tracer) noteBatchAccepted() {
+	cur := t.batchLimit.Load()
+	if cur >= int64(t.cfg.MaxBatchSize) {
+		return
+	}
+	if t.okStreak.Add(1) < batchGrowAfter {
+		return
+	}
+	t.okStreak.Store(0)
+	next := cur * 2
+	if next > int64(t.cfg.MaxBatchSize) {
+		next = int64(t.cfg.MaxBatchSize)
+	}
+	t.batchLimit.Store(next)
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // sendHeartbeat reports liveness, load, and schema hash (§8.1.2).

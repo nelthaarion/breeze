@@ -224,25 +224,127 @@ type nodeStats struct {
 	window   edgeWindow
 }
 
+// Bounds on the graph. A fleet has tens of services, not thousands, so these are
+// generous for any real deployment — but the names come from the spans services
+// send, and without a cap one sender inventing a service name per span grows the
+// graph (and every Snapshot, Incidents pass and WebSocket broadcast that walks it)
+// without limit until the sweeper catches up, ten minutes later.
+const (
+	maxTopologyNodes = 1024
+	maxTopologyEdges = 8192
+)
+
 // TopologyGraph maintains the service graph incrementally.
 type TopologyGraph struct {
 	cfg Config
 
-	mu       sync.RWMutex
-	edges    map[edgeKey]*edgeStats
-	nodes    map[string]*nodeStats
-	edgeSeen map[string]time.Time
+	mu    sync.RWMutex
+	edges map[edgeKey]*edgeStats
+	nodes map[string]*nodeStats
+
+	// seenCur and seenPrev record, in two generations, the spans whose edge has
+	// already been counted, so reconciliation does not count it a second time.
+	//
+	// This used to be one map keyed by every cross-service span for the whole
+	// TraceTTL, which made it the only structure whose size followed traffic
+	// rather than configuration: at 20,000 spans a second and a five-minute TTL it
+	// held six million entries while the trace store, holding the same spans, was
+	// capped at a million. When the current generation fills it becomes the
+	// previous one and the old previous is dropped, so the memory is bounded and a
+	// span is remembered for at least one full generation — far longer than the
+	// seconds between a child and the parent it is waiting for.
+	seenCur     map[spanIdent]struct{}
+	seenPrev    map[spanIdent]struct{}
+	seenLimit   int
+	seenRotated time.Time
+
+	// dropped counts services and edges refused because the graph was full.
+	dropped uint64
 }
+
+// spanIdent identifies one span across traces. A struct rather than a joined
+// string so that checking it allocates nothing.
+type spanIdent struct{ trace, span string }
 
 type edgeKey struct{ caller, callee string }
 
 func NewTopologyGraph(cfg Config) *TopologyGraph {
-	return &TopologyGraph{
-		cfg:      cfg.withDefaults(),
-		edges:    make(map[edgeKey]*edgeStats),
-		nodes:    make(map[string]*nodeStats),
-		edgeSeen: make(map[string]time.Time),
+	cfg = cfg.withDefaults()
+	limit := cfg.MaxTraces * 32
+	if limit < 16384 {
+		limit = 16384
 	}
+	return &TopologyGraph{
+		cfg:         cfg,
+		edges:       make(map[edgeKey]*edgeStats),
+		nodes:       make(map[string]*nodeStats),
+		seenCur:     make(map[spanIdent]struct{}),
+		seenLimit:   limit,
+		seenRotated: time.Now(),
+	}
+}
+
+// seenLocked reports whether this span's edge has been counted. Caller holds mu.
+func (g *TopologyGraph) seenLocked(id spanIdent) bool {
+	if _, ok := g.seenCur[id]; ok {
+		return true
+	}
+	_, ok := g.seenPrev[id]
+	return ok
+}
+
+// markSeenLocked records that this span's edge has been counted. Caller holds mu.
+func (g *TopologyGraph) markSeenLocked(id spanIdent, now time.Time) {
+	if len(g.seenCur) >= g.seenLimit {
+		g.seenPrev = g.seenCur
+		g.seenCur = make(map[spanIdent]struct{}, g.seenLimit/4)
+		g.seenRotated = now
+	}
+	g.seenCur[id] = struct{}{}
+}
+
+// Dropped reports how many services and edges were refused because the graph was at
+// its size limit.
+func (g *TopologyGraph) Dropped() uint64 {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.dropped
+}
+
+// bumpEdgeLocked counts one call on the edge, creating it (and the caller node) when
+// there is room. It reports false when the graph is full and the edge was refused.
+// Caller holds mu.
+func (g *TopologyGraph) bumpEdgeLocked(caller, callee string, failed bool, durationMs float64, now time.Time) bool {
+	key := edgeKey{caller: caller, callee: callee}
+	e, ok := g.edges[key]
+	if !ok {
+		_, callerKnown := g.nodes[caller]
+		if len(g.edges) >= maxTopologyEdges || (!callerKnown && len(g.nodes) >= maxTopologyNodes) {
+			g.dropped++
+			return false
+		}
+		e = &edgeStats{caller: caller, callee: callee}
+		g.edges[key] = e
+	}
+	e.calls++
+	if failed {
+		e.errors++
+	}
+	e.hist.observe(durationMs)
+	e.lastSeen = now
+	e.window.roll(now, g.cfg.BlastRadiusWindow)
+	e.window.cur.calls++
+	if failed {
+		e.window.cur.errors++
+	}
+
+	// The caller must exist as a node even if it never reported a span of its
+	// own — otherwise an edge would point at a node the graph doesn't
+	// contain, and the UI would drop it.
+	if _, ok := g.nodes[caller]; !ok {
+		g.nodes[caller] = &nodeStats{lastSeen: now}
+	}
+	return true
 }
 
 // Observe records one span's contribution to the graph.
@@ -267,6 +369,10 @@ func (g *TopologyGraph) Observe(span fleet.Span, parentService string, now time.
 
 	n, ok := g.nodes[span.Service]
 	if !ok {
+		if len(g.nodes) >= maxTopologyNodes {
+			g.dropped++
+			return
+		}
 		n = &nodeStats{}
 		g.nodes[span.Service] = n
 	}
@@ -292,76 +398,71 @@ func (g *TopologyGraph) Observe(span fleet.Span, parentService string, now time.
 		return
 	}
 
-	key := edgeKey{caller: parentService, callee: span.Service}
-	e, ok := g.edges[key]
-	if !ok {
-		e = &edgeStats{caller: parentService, callee: span.Service}
-		g.edges[key] = e
-	}
-	e.calls++
-	if failed {
-		e.errors++
-	}
-	e.hist.observe(span.DurationMs)
-	e.lastSeen = now
-	e.window.roll(now, window)
-	e.window.cur.calls++
-	if failed {
-		e.window.cur.errors++
-	}
-
-	// The caller must exist as a node even if it never reported a span of its
-	// own — otherwise an edge would point at a node the graph doesn't
-	// contain, and the UI would drop it.
-	if _, ok := g.nodes[parentService]; !ok {
-		g.nodes[parentService] = &nodeStats{lastSeen: now}
-	}
+	g.bumpEdgeLocked(parentService, span.Service, failed, span.DurationMs, now)
 }
 
+// MarkEdgeSeen records that this span's edge was counted when the span arrived, so
+// a later ReconcileTrace does not count it again.
 func (g *TopologyGraph) MarkEdgeSeen(span fleet.Span, parentService string, now time.Time) {
 	if span.TraceID == "" || span.SpanID == "" || parentService == "" || parentService == span.Service {
 		return
 	}
 	g.mu.Lock()
-	g.edgeSeen[span.TraceID+"\x00"+span.SpanID] = now
+	g.markSeenLocked(spanIdent{span.TraceID, span.SpanID}, now)
 	g.mu.Unlock()
 }
 
 // ReconcileTrace adds only edges whose parent arrived after the child. Node
 // traffic was already counted on the child's original ingestion.
 func (g *TopologyGraph) ReconcileTrace(tr Trace, now time.Time) {
+	var ds []spanDigest
 	for _, root := range tr.Roots {
 		walk(root, func(parent, child *SpanNode) {
-			if parent == nil || parent.Service == child.Service {
-				return
+			d := spanDigest{
+				TraceID: child.TraceID, SpanID: child.SpanID,
+				Service: child.Service, DurationMs: child.DurationMs, Failed: child.Failed(),
 			}
-			identity := child.TraceID + "\x00" + child.SpanID
-			g.mu.Lock()
-			if _, ok := g.edgeSeen[identity]; ok {
-				g.mu.Unlock()
-				return
+			if parent != nil {
+				d.ParentSpanID = parent.SpanID
 			}
-			key := edgeKey{caller: parent.Service, callee: child.Service}
-			e := g.edges[key]
-			if e == nil {
-				e = &edgeStats{caller: parent.Service, callee: child.Service}
-				g.edges[key] = e
-			}
-			e.calls++
-			failed := child.Failed()
-			if failed {
-				e.errors++
-			}
-			e.hist.observe(child.DurationMs)
-			e.lastSeen = now
-			e.window.roll(now, g.cfg.BlastRadiusWindow)
-			e.window.cur.calls++
-			if failed {
-				e.window.cur.errors++
-			}
-			g.edgeSeen[identity] = now
-			g.mu.Unlock()
+			ds = append(ds, d)
 		})
+	}
+	g.reconcileDigests(ds, now)
+}
+
+// reconcileDigests is ReconcileTrace over loose spans. Parent services are
+// resolved from the same set, so a caller that holds a trace's stored spans does
+// not need to assemble a tree — sort, link, mark root causes — just to ask which
+// edges are still uncounted. One lock acquisition covers the whole pass; the tree
+// version took the lock once per span.
+func (g *TopologyGraph) reconcileDigests(ds []spanDigest, now time.Time) {
+	if len(ds) < 2 {
+		return
+	}
+	services := make(map[string]string, len(ds))
+	for i := range ds {
+		services[ds[i].SpanID] = ds[i].Service
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i := range ds {
+		d := &ds[i]
+		if d.ParentSpanID == "" {
+			continue
+		}
+		parentService, ok := services[d.ParentSpanID]
+		if !ok || parentService == "" || parentService == d.Service {
+			continue
+		}
+		id := spanIdent{d.TraceID, d.SpanID}
+		if g.seenLocked(id) {
+			continue
+		}
+		if g.bumpEdgeLocked(parentService, d.Service, d.Failed, d.DurationMs, now) {
+			g.markSeenLocked(id, now)
+		}
 	}
 }
 
@@ -548,11 +649,12 @@ func (g *TopologyGraph) Sweep(now time.Time) int {
 			removed++
 		}
 	}
-	seenCutoff := now.Add(-g.cfg.TraceTTL)
-	for identity, seenAt := range g.edgeSeen {
-		if seenAt.Before(seenCutoff) {
-			delete(g.edgeSeen, identity)
-		}
+	// Age the seen-set out by generation even when traffic is too light to fill
+	// one: an idle aggregator should not hold identities for hours.
+	if now.Sub(g.seenRotated) >= g.cfg.TraceTTL {
+		g.seenPrev = g.seenCur
+		g.seenCur = make(map[spanIdent]struct{})
+		g.seenRotated = now
 	}
 	return removed
 }

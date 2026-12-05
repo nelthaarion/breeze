@@ -34,9 +34,15 @@ type ViolationStore struct {
 	max    int
 	window time.Duration
 	groups []Group
-	byKey  map[string]int
+	byKey  map[violationID]int
 	next   int
 	full   bool
+}
+
+// violationID is what makes two violations "the same problem". A struct rather than a
+// joined string, so building the key on every violation allocates nothing.
+type violationID struct {
+	caller, callee, route, direction, path, rule string
 }
 
 func NewViolationStore(max int, window time.Duration) *ViolationStore {
@@ -46,11 +52,11 @@ func NewViolationStore(max int, window time.Duration) *ViolationStore {
 	if window <= 0 {
 		window = time.Minute
 	}
-	return &ViolationStore{max: max, window: window, groups: make([]Group, max), byKey: make(map[string]int, max)}
+	return &ViolationStore{max: max, window: window, groups: make([]Group, max), byKey: make(map[violationID]int, max)}
 }
 
-func violationKey(v Violation) string {
-	return v.Caller + "\x00" + v.Callee + "\x00" + v.Route + "\x00" + v.Direction + "\x00" + v.Path + "\x00" + v.Rule
+func violationKey(v Violation) violationID {
+	return violationID{v.Caller, v.Callee, v.Route, v.Direction, v.Path, v.Rule}
 }
 
 func (s *ViolationStore) Add(v Violation) Group {
@@ -65,7 +71,14 @@ func (s *ViolationStore) Add(v Violation) Group {
 		return *g
 	}
 	if s.full {
-		delete(s.byKey, violationKey(s.groups[s.next].Violation))
+		// Forget the slot's old occupant — but only if the key still points here. When a
+		// problem outlasts the dedupe window a second group is opened for it and the key
+		// moves to that newer slot; deleting it by key when the older slot is recycled
+		// cut the newer group off, and the next occurrence started a count from one.
+		old := violationKey(s.groups[s.next].Violation)
+		if idx, ok := s.byKey[old]; ok && idx == s.next {
+			delete(s.byKey, old)
+		}
 	}
 	g := Group{Violation: v, Count: 1, FirstSeen: v.Timestamp, LastSeen: v.Timestamp}
 	s.groups[s.next] = g

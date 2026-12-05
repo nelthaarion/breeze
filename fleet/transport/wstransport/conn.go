@@ -162,10 +162,28 @@ func (c *wsConn) handshake(u *url.URL, timeout time.Duration) error {
 	return nil
 }
 
+// maxHandshakeHeaders and the reader's own buffer bound what a peer can make the dialer hold
+// while it reads the upgrade response. The aggregator is a configured address, but a wrong
+// address can be anything, and an unbounded ReadString lets whatever answers on it stream
+// header text into memory for the whole handshake timeout.
+const maxHandshakeHeaders = 128
+
+// readBoundedLine reads one line, failing if it is longer than the reader's buffer.
+func readBoundedLine(br *bufio.Reader) (string, error) {
+	b, err := br.ReadSlice('\n')
+	if err != nil {
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return "", errors.New("handshake line too long")
+		}
+		return "", err
+	}
+	return string(b), nil
+}
+
 // readHandshakeResponse reads the status line and headers of the upgrade
 // response, stopping at the blank line so any frames that follow stay buffered.
 func readHandshakeResponse(br *bufio.Reader) (int, map[string]string, error) {
-	line, err := br.ReadString('\n')
+	line, err := readBoundedLine(br)
 	if err != nil {
 		return 0, nil, fmt.Errorf("wstransport: read status line: %w", err)
 	}
@@ -179,8 +197,11 @@ func readHandshakeResponse(br *bufio.Reader) (int, map[string]string, error) {
 	}
 
 	headers := make(map[string]string, 8)
-	for {
-		line, err := br.ReadString('\n')
+	for n := 0; ; n++ {
+		if n >= maxHandshakeHeaders {
+			return 0, nil, fmt.Errorf("wstransport: handshake response has more than %d headers", maxHandshakeHeaders)
+		}
+		line, err := readBoundedLine(br)
 		if err != nil {
 			return 0, nil, fmt.Errorf("wstransport: read headers: %w", err)
 		}

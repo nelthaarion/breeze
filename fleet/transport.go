@@ -160,16 +160,20 @@ func Inject(ctx *breeze.Context, c Carrier) {
 		Sampled:      st.sampled,
 	}
 
+	// A copy, taken under the state's lock: the handler may still be tagging
+	// from another goroutine, and the transport renders this after we return.
+	baggage := st.baggageSnapshot()
+
 	tr := st.tr
 	if tr == nil || tr.transport == nil {
 		// No tracer means no configured encoding. Falling back to the
 		// standard header spelling still propagates the trace correctly,
 		// because every transport in this package writes traceparent
 		// identically — only span *export* differs between them.
-		defaultInject(out, st.baggage, st.serviceName, c)
+		defaultInject(out, baggage, st.serviceName, c)
 		return
 	}
-	tr.transport.Inject(out, st.baggage, c)
+	tr.transport.Inject(out, baggage, c)
 	if st.serviceName != "" {
 		c.Set(HeaderService, st.serviceName)
 	}

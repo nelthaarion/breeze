@@ -15,7 +15,7 @@ func TestWSAuthRolesAndPublishDecode(t *testing.T) {
 	a := &Aggregator{cfg: Config{Username: "viewer", Password: "read", IngestToken: "write"}, store: NewMemStore(cfg), registry: NewServiceRegistry(cfg), topology: NewTopologyGraph(cfg)}
 	h := &wsHub{a: a}
 	viewer := &fleetWSClient{}
-	if !h.authenticate(viewer, wsEnvelope{Role: "viewer", Username: "viewer", Password: "read"}) || viewer.role != wsViewer {
+	if !h.authenticate(viewer, wsEnvelope{Role: "viewer", Username: "viewer", Password: "read"}) || viewer.getRole() != wsViewer {
 		t.Fatal("viewer auth failed")
 	}
 	bad := &fleetWSClient{}
@@ -23,7 +23,7 @@ func TestWSAuthRolesAndPublishDecode(t *testing.T) {
 		t.Fatal("bad ingest token accepted")
 	}
 	ingest := &fleetWSClient{}
-	if !h.authenticate(ingest, wsEnvelope{Role: "ingest", Token: "write"}) || ingest.role != wsIngest {
+	if !h.authenticate(ingest, wsEnvelope{Role: "ingest", Token: "write"}) || ingest.getRole() != wsIngest {
 		t.Fatal("ingest auth failed")
 	}
 

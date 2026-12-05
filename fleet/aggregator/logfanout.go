@@ -221,13 +221,29 @@ var fanoutLogTabs = []string{"app", "http", "error", "panic", "warning"}
 // nothing. Any tab failing fails the service: a half-read answer reported as complete is
 // exactly the evidence gap this exists to close.
 func (f *logFanout) fetch(ctx context.Context, endpoint, traceID string) ([]dashboard.LogEntry, error) {
+	// The tabs are independent reads, so they are issued together: one after another a
+	// slow service cost five round trips, and the panel waited for all of them.
+	type tabResult struct {
+		entries []dashboard.LogEntry
+		err     error
+	}
+	results := make([]tabResult, len(fanoutLogTabs))
+	var wg sync.WaitGroup
+	for i, tab := range fanoutLogTabs {
+		wg.Add(1)
+		go func(i int, tab string) {
+			defer wg.Done()
+			results[i].entries, results[i].err = f.fetchTab(ctx, endpoint, traceID, tab)
+		}(i, tab)
+	}
+	wg.Wait()
+
 	var all []dashboard.LogEntry
-	for _, tab := range fanoutLogTabs {
-		entries, err := f.fetchTab(ctx, endpoint, traceID, tab)
-		if err != nil {
-			return nil, err
+	for _, r := range results { // in tab order, so the error reported is deterministic
+		if r.err != nil {
+			return nil, r.err
 		}
-		all = append(all, entries...)
+		all = append(all, r.entries...)
 	}
 
 	// Each tab arrives oldest first on its own; together they have no order until
@@ -302,22 +318,47 @@ func (a *Aggregator) logEndpoints(services []string) map[string]string {
 	}
 
 	now := time.Now()
-	out := make(map[string]string, len(services))
-	for _, info := range a.registry.Snapshot(now) {
-		if _, ok := want[info.Name]; !ok {
+
+	// Only the services in the trace are looked at: building the whole registry snapshot
+	// (every service, every instance, sorted) to pick out a handful was the cost of each
+	// log request.
+	type candidate struct {
+		name, base string
+		err        error
+	}
+	var candidates []candidate
+	for name := range want {
+		info, ok := a.registry.Service(name, now)
+		if !ok {
 			continue
 		}
-		base := dashboardBase(info)
-		if base == "" {
-			continue
+		if base := dashboardBase(info); base != "" {
+			candidates = append(candidates, candidate{name: name, base: base})
 		}
-		if err := checkFetchURL(base, a.cfg.FetchAllowedHosts); err != nil {
+	}
+
+	// Checked together: the guard resolves each host, and doing that one service at a time
+	// put every unresolved name's latency in front of the first log line.
+	var wg sync.WaitGroup
+	for i := range candidates {
+		wg.Add(1)
+		go func(c *candidate) {
+			defer wg.Done()
+			c.err = a.checkFetch(c.base)
+		}(&candidates[i])
+	}
+	wg.Wait()
+
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].name < candidates[j].name })
+	out := make(map[string]string, len(candidates))
+	for _, c := range candidates {
+		if c.err != nil {
 			if a.cfg.Logger != nil {
-				a.cfg.Logger("warning", "log fan-out skipped "+info.Name+": "+err.Error(), "fleet")
+				a.cfg.Logger("warning", "log fan-out skipped "+c.name+": "+c.err.Error(), "fleet")
 			}
 			continue
 		}
-		out[info.Name] = base
+		out[c.name] = c.base
 	}
 	return out
 }

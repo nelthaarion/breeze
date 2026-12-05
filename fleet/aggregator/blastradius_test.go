@@ -373,3 +373,37 @@ func TestBlastRadiusIgnoresStaleEdges(t *testing.T) {
 		t.Errorf("affected = %+v, want none: every edge is stale", br.Affected)
 	}
 }
+
+// TestBlastRadiusReachesACallerThroughASecondDependency — an edge that has gone quiet
+// in the error window says nothing about the caller's other dependencies. The walk
+// used to mark a caller visited the first time it met it, so a failing caller whose
+// first route to the origin was an idle edge was never reported, even though it
+// reached the origin through a dependency that was itself affected.
+func TestBlastRadiusReachesACallerThroughASecondDependency(t *testing.T) {
+	// The traffic window is short and the edge TTL long, so an edge can be known (inside
+	// the TTL) yet idle in the window: gateway→cache was exercised, then went quiet.
+	cfg := Config{TraceTTL: time.Hour, BlastRadiusWindow: time.Minute}
+	g := NewTopologyGraph(cfg)
+	start := time.Now()
+
+	failEdge(g, "gateway", "cache", 20, 20, start) // idle by the time the walk runs
+	later := start.Add(5 * time.Minute)
+
+	failEdge(g, "orders", "cache", 100, 100, later)   // orders: affected directly
+	failEdge(g, "gateway", "orders", 100, 100, later) // gateway: affected via orders
+	failEntry(g, "gateway", 100, 100, later)
+
+	// "cache" sorts before "orders" and "gateway" sorts before "orders" among callers of
+	// cache, so the idle gateway→cache edge is met first.
+	br := ComputeBlastRadius(g, "cache", 1.0, 100, later)
+	hops := map[string]int{}
+	for _, a := range br.Affected {
+		hops[a.Service] = a.Hops
+	}
+	if hops["orders"] != 1 {
+		t.Errorf("orders hops = %d, want 1 (affected: %+v)", hops["orders"], br.Affected)
+	}
+	if hops["gateway"] != 2 {
+		t.Errorf("gateway hops = %d, want 2: it fails and reaches the origin through orders (affected: %+v)", hops["gateway"], br.Affected)
+	}
+}

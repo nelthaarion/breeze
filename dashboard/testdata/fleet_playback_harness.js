@@ -347,11 +347,18 @@ function makeTopology() {
 // fetch: only the endpoints the fleet path uses. The trace body is what
 // each test installs on traceResponse.
 let traceResponse = null;
+let tracesPage = { traces: [], has_more: false };
+let violationsResponse = [];
+let logsResponse = null;
+const fetchLog = [];
 function fetchStub(url) {
+  fetchLog.push(String(url));
   let data = {};
-  if (/fleet\/traces\//.test(url)) data = traceResponse;
-  else if (/fleet\/traces/.test(url)) data = { traces: [], has_more: false };
+  if (/fleet\/traces\/[^?]*\/logs/.test(url)) data = logsResponse;
+  else if (/fleet\/traces\//.test(url)) data = traceResponse;
+  else if (/fleet\/traces/.test(url)) data = tracesPage;
   else if (/fleet\/(services|incidents)/.test(url)) data = [];
+  else if (/fleet\/violations/.test(url)) data = violationsResponse;
   else if (/fleet\/topology/.test(url)) data = makeTopology();
   return Promise.resolve({
     status: 200, ok: true,
@@ -379,6 +386,9 @@ source = source.replace(exportAnchor, exportAnchor + '\nwindow.__fleetInternals 
   'fleetFlattenTrace: fleetFlattenTrace, FLEET_USER_KEY: FLEET_USER_KEY,' +
   'fleetHopTimings: fleetHopTimings,' +
 
+  'renderFleetViolations: renderFleetViolations, renderFleetLogs: renderFleetLogs,' +
+  'fleetMergeNewest: fleetMergeNewest, loadFleetTraceLogs: loadFleetTraceLogs,' +
+  'fleetTraceUpdate: _fleetTraceUpdate,' +
   'renderFleetTraces: renderFleetTraces, initFleet: initFleet, loadFleet: loadFleet};');
 
 
@@ -912,6 +922,165 @@ async function main() {
     let threw = null;
     try { F.renderFleetTopology(F.S.fleet.topology, F.S.fleet.services, pb()); } catch (e) { threw = e; }
     check('renders mid-trace without throwing', threw === null, threw && threw.message);
+  }
+
+  // 13. The poll refreshes the trace list, not just the cards around it.
+  //
+  // A poll tick fetched services, topology and incidents but left the trace list out, so
+  // a trace that arrived after the page opened never appeared, and one still gaining spans
+  // kept the duration it had when first seen: the page only seemed to refresh when the
+  // filter changed.
+  console.log('\n[13] a poll tick refreshes the trace list');
+  {
+    const body = new El('div');
+    registry['#fleet-traces'] = body;
+    registry['#fleet-cards'] = new El('div');
+    registry['#fleet-violations'] = new El('div');
+    registry['#fleet-violations-meta'] = new El('span');
+    F.S.page = 'fleet';
+    F.S.fleet.loading = false; F.S.fleet.paged = false; F.S.fleet.traces = []; F.S.fleet.cursor = '';
+    const T = function (n, spans) {
+      return { trace_id: String(n).padStart(32, '0'), services: ['gateway', 'orders'], duration_ms: 10 * n, status: 200, span_count: spans || 2, start_ns: n * 1e9 };
+    };
+    const keys = function () { return body.children.filter(function (c) { return c.dataset && c.dataset.key; }).map(function (c) { return c.dataset.key; }); };
+
+    tracesPage = { traces: [T(1)], has_more: false };
+    await F.loadFleet(false, undefined, false);
+    eq('the first load shows the trace there is', keys().length, 1);
+
+    tracesPage = { traces: [T(2), T(1)], has_more: false };
+    fetchLog.length = 0;
+    await F.loadFleet(false, undefined, true); // what a poll tick calls
+    check('the poll asked for the trace list', fetchLog.some(function (u) { return /fleet\/traces\?/.test(u); }), JSON.stringify(fetchLog));
+    eq('a trace that arrived since is shown', keys().length, 2);
+    eq('newest first', keys()[0], T(2).trace_id);
+
+    // A trace that gained spans: its row is patched in place, not rebuilt.
+    const rowBefore = body.children.filter(function (c) { return c.dataset.key === T(1).trace_id; })[0];
+    tracesPage = { traces: [T(2), T(1, 7)], has_more: false };
+    await F.loadFleet(false, undefined, true);
+    const rowAfter = body.children.filter(function (c) { return c.dataset.key === T(1).trace_id; })[0];
+    check('the grown trace keeps its row', rowBefore === rowAfter);
+    eq('and its signature follows the new span count', rowAfter.dataset.sig.split('|')[3], '7');
+
+    // A trace that left the aggregator leaves the list.
+    tracesPage = { traces: [T(2)], has_more: false };
+    await F.loadFleet(false, undefined, true);
+    eq('a trace the aggregator no longer holds is removed', keys().length, 1);
+  }
+
+  // 14. "Load more" pages survive a refresh.
+  console.log('\n[14] older pages stay when the newest page is refreshed');
+  {
+    const mk = function (n) { return { trace_id: String(n).padStart(32, '0'), start_ns: n * 1e9 }; };
+    const merged = F.fleetMergeNewest([mk(9), mk(8), mk(7)], [mk(8), mk(7), mk(6), mk(5)]);
+    eq('newest page replaced, older pages kept, no duplicates', merged.map(function (t) { return t.trace_id.slice(-1); }).join(''), '98765');
+
+    // A tie on start time is ordered by id, larger first, exactly as the aggregator sorts.
+    const a = { trace_id: 'b'.repeat(32), start_ns: 5e9 }, b = { trace_id: 'a'.repeat(32), start_ns: 5e9 };
+    const tied = F.fleetMergeNewest([a], [a, b]);
+    eq('equal start times keep the aggregator order', tied.map(function (t) { return t.trace_id[0]; }).join(''), 'ba');
+    eq('a page with nothing older keeps just itself', F.fleetMergeNewest([mk(3)], [mk(3)]).length, 1);
+  }
+
+  // 15. A trace that grew must not keep showing the detail it was opened with.
+  console.log('\n[15] a grown trace reloads its open detail');
+  {
+    const ui = await buildRow();
+    eq('the detail remembers how many spans it was built from', ui.row.dataset.spans, '5');
+    const summary = function (spans) {
+      return { trace_id: traceResponse.trace_id, services: ['gateway'], duration_ms: 1, status: 200, span_count: spans, start_ns: 1e6 };
+    };
+
+    fetchLog.length = 0;
+    F.fleetTraceUpdate(ui.row, summary(5));
+    for (let i = 0; i < 25; i++) await Promise.resolve();
+    eq('an unchanged trace is not fetched again', fetchLog.length, 0);
+
+    const grown = makeTrace();
+    grown.roots[0].children.push({ service: 'cache', method: 'GET', route: '/x', duration_ms: 5, start_ns: 6e6, tags: {}, children: [] });
+    traceResponse = grown;
+    F.fleetTraceUpdate(ui.row, summary(6));
+    for (let i = 0; i < 25; i++) await Promise.resolve();
+    check('a grown trace that is open is fetched again', fetchLog.some(function (u) { return /fleet\/traces\/abc123/.test(u); }), JSON.stringify(fetchLog));
+    eq('and the detail now reflects six spans', ui.row.dataset.spans, '6');
+
+    // Closed: nothing is fetched, but the stale detail is forgotten so opening it loads afresh.
+    ui.row.classList.remove('open');
+    fetchLog.length = 0;
+    F.fleetTraceUpdate(ui.row, summary(9));
+    for (let i = 0; i < 25; i++) await Promise.resolve();
+    eq('a grown trace that is closed is not fetched', fetchLog.length, 0);
+    check('but its stale detail is dropped', !ui.row.dataset.loaded);
+    check('and a log section is offered with the detail', /fleet-logs-btn/.test(ui.body.innerHTML));
+  }
+
+  // 16. Contract violations.
+  console.log('\n[16] contract violations are shown, newest first, escaped and bounded');
+  {
+    const root = new El('div');
+    registry['#fleet-violations'] = root;
+    const meta = new El('span');
+    registry['#fleet-violations-meta'] = meta;
+
+    F.renderFleetViolations([]);
+    check('no violations says so', /No contract violations/.test(root.innerHTML), root.innerHTML);
+
+    const v = function (n, extra) {
+      return Object.assign({ severity: 'error', caller: 'gateway', callee: 'orders', route: '/orders/:id', direction: 'request',
+        path: '/field' + n, rule: 'type', expected: 'integer', observed: 'string', count: n, last_seen: n * 1e9, trace_id: 't' + n }, extra || {});
+    };
+    F.renderFleetViolations([v(1), v(2, { severity: 'warning' })]);
+    const html = root.innerHTML;
+    check('the offending path is shown', /\/field1/.test(html) && /\/field2/.test(html));
+    check('newest first', html.indexOf('/field2') < html.indexOf('/field1'));
+    check('severity is shown', /badge red/.test(html) && /badge yellow/.test(html));
+    check('the count is shown', />2<\/td>/.test(html));
+
+    F.renderFleetViolations([v(1, { observed: '<img src=x onerror=alert(1)>', path: '/"><b>' })]);
+    check('values are escaped, not injected', !/<img/.test(root.innerHTML) && /&lt;img/.test(root.innerHTML) && !/<b>/.test(root.innerHTML), root.innerHTML);
+
+    // Unchanged data must not repaint a table somebody is reading.
+    root._html = 'SENTINEL';
+    F.renderFleetViolations([v(1, { observed: '<img src=x onerror=alert(1)>', path: '/"><b>' })]);
+    eq('an identical list is left alone', root.innerHTML, 'SENTINEL');
+
+    const many = []; for (let i = 1; i <= 80; i++) many.push(v(i));
+    F.renderFleetViolations(many);
+    eq('at most fifty rows are drawn (plus the header)', (root.innerHTML.match(/<tr/g) || []).length, 51);
+    check('the panel says how many there are', /80 distinct/.test(meta.textContent), meta.textContent);
+    // And garbage from an old or odd aggregator does not throw.
+    let threw = null;
+    try { F.renderFleetViolations(null); F.renderFleetViolations({}); F.renderFleetViolations('x'); } catch (e) { threw = e; }
+    check('a non-list answer is tolerated', threw === null, threw && threw.message);
+  }
+
+  // 17. Trace-correlated logs.
+  console.log('\n[17] merged logs show every service, including the unreachable ones');
+  {
+    check('a disabled feature says why', /disabled/.test(F.renderFleetLogs({ disabled: 'log stitching is disabled: set service_token' })));
+    const html = F.renderFleetLogs({
+      sources: [{ service: 'orders', available: true, count: 2 }, { service: 'billing', available: false, error: 'connection refused' }],
+      logs: [{ time: '2026-01-01T00:00:00Z', service: 'orders', level: 'error', message: '<script>steal()</script>' }],
+      truncated: true
+    });
+    check('an unreachable service is named as such', /billing · unavailable/.test(html), html);
+    check('its reason is available on hover', /title="connection refused"/.test(html));
+    check('a service that answered shows its line count', /orders · 2 lines/.test(html));
+    check('log text is escaped', !/<script>/.test(html) && /&lt;script&gt;/.test(html), html);
+    check('truncation is disclosed', /first lines of each service/.test(html));
+    check('an empty answer is not mistaken for a failure', /No service logged anything/.test(F.renderFleetLogs({ sources: [], logs: [] })));
+
+    // Fetched on request, once, however often the button is pressed.
+    logsResponse = { trace_id: 'x', sources: [{ service: 'orders', available: true, count: 0 }], logs: [] };
+    const target = new El('div'), button = new El('button');
+    fetchLog.length = 0;
+    F.loadFleetTraceLogs('abc123def456abc123def456abc123de', target, button);
+    F.loadFleetTraceLogs('abc123def456abc123def456abc123de', target, button);
+    for (let i = 0; i < 25; i++) await Promise.resolve();
+    eq('two quick presses make one request', fetchLog.filter(function (u) { return /\/logs/.test(u); }).length, 1);
+    check('the answer is rendered', /orders · 0 lines/.test(target.innerHTML), target.innerHTML);
+    eq('the button is usable again', button.disabled, false);
   }
 
   console.log('');

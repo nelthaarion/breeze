@@ -28,6 +28,10 @@ type Aggregator struct {
 	hub           *wsHub
 	contracts     *contractEngine
 
+	// verdicts remembers recent answers of the fetch-URL guard, so a log request does not
+	// resolve the same hosts again for every service of every trace.
+	verdicts *verdictCache
+
 	// logs is the §9C.2 fan-out client, nil when no ServiceToken is set.
 	// Nil-as-disabled rather than a bool plus a client, so there is no state
 	// where the feature is enabled but has nothing to authenticate with.
@@ -54,7 +58,7 @@ func installWithStore(router *breeze.Router, cfg Config, store SpanStore) *Aggre
 	if store == nil {
 		store = NewMemStore(cfg)
 	}
-	a := &Aggregator{cfg: cfg, store: store, registry: NewServiceRegistry(cfg), topology: NewTopologyGraph(cfg), done: make(chan struct{})}
+	a := &Aggregator{cfg: cfg, store: store, registry: NewServiceRegistry(cfg), topology: NewTopologyGraph(cfg), done: make(chan struct{}), verdicts: newVerdictCache()}
 	if cfg.ContractValidation {
 		a.contracts = newContractEngine(cfg)
 	}

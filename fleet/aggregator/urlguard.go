@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -45,13 +46,92 @@ var lookupIPs = func(ctx context.Context, host string) ([]net.IP, error) {
 	return out, nil
 }
 
+// metadataIPs are cloud metadata endpoints that are not link-local, so the range
+// checks above do not catch them. Each is a single address: the ranges around them
+// are ordinary (CGNAT is used by Tailscale and some clusters, fd00::/8 is the unique
+// local range services legitimately live in) and cannot be blocked wholesale.
+var metadataIPs = []net.IP{
+	net.IPv4(100, 100, 100, 200), // Alibaba Cloud
+	net.IPv4(168, 63, 129, 16),   // Azure's WireServer, which hands out VM secrets
+	net.ParseIP("fd00:ec2::254"), // AWS instance metadata over IPv6
+	net.ParseIP("fd00:ec2::23"),  // AWS Route 53 resolver endpoint over IPv6
+}
+
 func forbiddenIP(ip net.IP) bool {
 	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
 		return true
 	}
-	// Alibaba Cloud's metadata endpoint sits in the CGNAT range, which cannot be
-	// blocked wholesale (Tailscale and some clusters use it legitimately).
-	return ip.Equal(net.IPv4(100, 100, 100, 200))
+	for _, m := range metadataIPs {
+		if ip.Equal(m) {
+			return true
+		}
+	}
+	return false
+}
+
+// verdictTTL is how long a URL's verdict is reused. The check resolves the host, and
+// the log fan-out used to run it for every service of every trace-log request, one
+// after another, each with a one-second resolution timeout — a trace crossing ten
+// services spent up to ten seconds in DNS before fetching a single log line.
+//
+// Short enough that a host re-pointed at a forbidden address is caught again within
+// the minute, which is also the most the check's own TOCTOU gap could be exploited for.
+const verdictTTL = 30 * time.Second
+
+// maxVerdicts bounds the cache; URLs come from heartbeats, so it must not grow with them.
+const maxVerdicts = 4096
+
+type verdict struct {
+	err error
+	at  time.Time
+}
+
+type verdictCache struct {
+	mu sync.Mutex
+	m  map[string]verdict
+}
+
+func newVerdictCache() *verdictCache { return &verdictCache{m: make(map[string]verdict)} }
+
+// check returns the cached verdict for raw, or runs fn and remembers its result.
+func (c *verdictCache) check(raw string, allowedHosts []string, fn func(string, []string) error) error {
+	key := raw
+	if len(allowedHosts) > 0 {
+		key += "\x00" + strings.Join(allowedHosts, ",")
+	}
+	now := time.Now()
+	c.mu.Lock()
+	if v, ok := c.m[key]; ok && now.Sub(v.at) < verdictTTL {
+		c.mu.Unlock()
+		return v.err
+	}
+	c.mu.Unlock()
+
+	err := fn(raw, allowedHosts)
+
+	c.mu.Lock()
+	if len(c.m) >= maxVerdicts {
+		for k, v := range c.m {
+			if now.Sub(v.at) >= verdictTTL {
+				delete(c.m, k)
+			}
+		}
+		if len(c.m) >= maxVerdicts {
+			c.m = make(map[string]verdict)
+		}
+	}
+	c.m[key] = verdict{err: err, at: now}
+	c.mu.Unlock()
+	return err
+}
+
+// checkFetch is checkFetchURL with a short-lived memory of the answer, for the paths
+// that ask about the same few addresses over and over.
+func (a *Aggregator) checkFetch(raw string) error {
+	if a.verdicts == nil {
+		return checkFetchURL(raw, a.cfg.FetchAllowedHosts)
+	}
+	return a.verdicts.check(raw, a.cfg.FetchAllowedHosts, checkFetchURL)
 }
 
 // checkFetchURL reports why the aggregator must not fetch raw, or nil.

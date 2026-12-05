@@ -3,6 +3,7 @@ package dashboard
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -48,6 +49,11 @@ type Collector struct {
 	// Collector reports 0 and the explorer refuses before reaching the branch under
 	// test. Production never sets it — a live app always has a port.
 	listenPortOverride int
+
+	// fleetHTTP is the client the Fleet View proxy talks to the aggregator with, created on
+	// first use. One client for the Collector's life, not one per request: its transport
+	// keeps connections to the aggregator open between the several requests each poll makes.
+	fleetHTTP atomic.Pointer[http.Client]
 
 	// hub is set by Install() once the Breeze engine is available.
 	hub *wsHub
@@ -987,5 +993,8 @@ func (c *Collector) Close() {
 	c.closeMu.Unlock()
 	for i := len(fns) - 1; i >= 0; i-- {
 		fns[i]()
+	}
+	if cl := c.fleetHTTP.Load(); cl != nil {
+		cl.CloseIdleConnections()
 	}
 }

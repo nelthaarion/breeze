@@ -50,8 +50,10 @@ func newSpanRing(capacity int) *spanRing {
 // push appends s, evicting the oldest span if the buffer is full.
 //
 // This is the only ring operation on the request path, so it does exactly one
-// lock, one copy, and two integer updates — no allocation.
-func (r *spanRing) push(s Span) {
+// lock, one copy, and two integer updates — no allocation. It returns how many
+// spans are buffered afterwards so the caller can wake the exporter when a full
+// batch is waiting without taking the lock a second time.
+func (r *spanRing) push(s Span) int {
 	r.mu.Lock()
 	if r.count < r.capacity {
 		r.entries[(r.head+r.count)%r.capacity] = s
@@ -61,6 +63,21 @@ func (r *spanRing) push(s Span) {
 		r.head = (r.head + 1) % r.capacity
 		r.dropped++
 	}
+	n := r.count
+	r.mu.Unlock()
+	return n
+}
+
+// noteDropped records spans that were discarded outside the overflow path, such
+// as a batch the aggregator rejected for good. They are reported through the same
+// counter as overflow because, to the operator, the effect is identical: spans
+// that were recorded and never arrived.
+func (r *spanRing) noteDropped(n int) {
+	if n <= 0 {
+		return
+	}
+	r.mu.Lock()
+	r.dropped += uint64(n)
 	r.mu.Unlock()
 }
 

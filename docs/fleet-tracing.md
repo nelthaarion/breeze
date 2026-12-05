@@ -14,10 +14,21 @@ by the existing dashboard.
 ## Quick start
 
 ```go
-tracer := fleet.New(fleet.TracerConfig{Enabled: true, ServiceName: "orders", AggregatorURL: "http://fleet:9000/fleet"})
+tracer := fleet.New(fleet.TracerConfig{
+	Enabled:       true,
+	ServiceName:   "orders",
+	AggregatorURL: "http://fleet:9000/fleet",
+	SampleRate:    1, // trace every request; see the note under Configuration
+	Transport:     httptransport.New(httptransport.Config{ServiceName: "orders"}),
+})
 router.Use(fleet.Middleware(tracer)) // before dashboard middleware
 defer tracer.Close(context.Background())
 ```
+
+`Transport` is required for spans to leave the process: `fleet` cannot default to
+`httptransport` itself (that package imports `fleet`), so a tracer with none buffers
+spans it can never send. It logs a warning at startup and reports itself degraded in
+the diagnostics until one is set.
 
 Propagate explicitly on every downstream call:
 
@@ -49,7 +60,7 @@ dashboard.Install(app, router, cfg)
 The application-side change is deliberately three lines:
 
 ```diff
-+ tracer := fleet.New(fleet.TracerConfig{Enabled: true, ServiceName: "orders", AggregatorURL: os.Getenv("FLEET_URL")})
++ tracer := fleet.New(fleet.TracerConfig{Enabled: true, ServiceName: "orders", AggregatorURL: os.Getenv("FLEET_URL"), SampleRate: 1, Transport: httptransport.New(httptransport.Config{ServiceName: "orders"})})
 + router.Use(fleet.Middleware(tracer))
   router.Use(coll.Middleware())
 + defer tracer.Close(context.Background())
@@ -108,12 +119,12 @@ so the request visibly enters and the response visibly leaves.
 | Field | Default | Meaning |
 |---|---:|---|
 | `ServiceName` | required | Stable service name shown in traces. |
-| `AggregatorURL` | — | Aggregator base URL. Empty disables export. |
-| `Transport` | HTTP baseline | Export/propagation transport. Events is available for in-process use. |
-| `FlushInterval` | `1s` | Maximum batch age. |
-| `MaxBatchSize` | `200` | Span export batch size. |
+| `AggregatorURL` | — | Aggregator base URL. Empty disables export. A trailing slash or a bare `host:port` is accepted. |
+| `Transport` | none — **set it** | Export/propagation transport, for example `httptransport.New(...)`. Events is available for in-process use. Without one spans are buffered and never exported. |
+| `FlushInterval` | `1s` | Maximum batch age. A full batch is exported at once, and a backlog is sent back to back, so this bounds latency, not throughput. |
+| `MaxBatchSize` | `200` | Span export batch size. Halved automatically if the aggregator answers 413, and grown back after a run of accepted exports. |
 | `MaxBufferSpans` | `4096` | Drop-oldest local ring capacity. |
-| `SampleRate` | `1.0` | Root sampling probability. |
+| `SampleRate` | `0` (errors only) | Root sampling probability. **The zero value on an enabled tracer means errors only**, so set `1` to trace every request. A disabled tracer ignores the field. |
 | `ExportTimeout` | `2s` | Export timeout. |
 | `IngestToken` | empty | Value sent as `X-Fleet-Token`. |
 | `Enabled` | false unless set | False creates the no-op fast path. |
@@ -185,7 +196,22 @@ Use both credential classes in production:
 
 The aggregator logs a warning when credentials are absent. Keep it on a private
 network, terminate TLS at the normal service edge, and never expose an unsecured
-aggregator publicly. Spans contain header names, never header values. Error text
+aggregator publicly.
+
+Everything an aggregator accepts is bounded, because the senders are other
+processes: spans are clamped on arrival (field lengths, tag and timeline counts,
+durations, payload size) and a batch over 10,000 spans is refused with `413`;
+the topology holds at most 1,024 services and 8,192 edges and the registry 1,024
+services with 1,024 instances each, refusing new live names beyond that rather than
+displacing real ones; OpenAPI documents are fetched at most once per ten seconds per
+service, with a growing back-off after failures. A span that is retried (the first
+attempt was accepted but its response lost) is recognised and ignored, so retries do
+not double-count. Tag values that reach the baggage header are percent-encoded, so
+application data cannot break outgoing requests, and an inbound baggage header is
+capped at 8 KiB and 64 entries. A batch the aggregator rejects for good (a bad
+token, a malformed payload) is dropped and logged, not retried until it blocks the
+queue behind it. Cloud metadata endpoints (AWS, GCP, Azure, Alibaba) are refused as
+fetch targets for log stitching and schema fetching. Spans contain header names, never header values. Error text
 and captured JSON payloads are scrubbed at the originating service before export.
 
 Dashboard proxy credentials remain server-side through

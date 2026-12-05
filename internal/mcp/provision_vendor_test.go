@@ -65,7 +65,7 @@ func TestIsBreezeModuleRootChecksTheModulePath(t *testing.T) {
 func TestVendorIncludesTheFilesTheBuildNeeds(t *testing.T) {
 	included := []string{
 		"go.mod", "go.sum", "breeze.go", "mcp_server.go",
-		"layout.html", "dashboard.min.css", "spa.min.js", "openapi.json",
+		"layout.html", "dashboard.min.css", "spa.min.js", "openapi.json", "logo.png",
 	}
 	for _, name := range included {
 		if !vendorIncludesFile(name) {

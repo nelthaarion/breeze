@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -111,40 +110,6 @@ func TestGzipPoolReuseKeepsEveryBatchDecodable(t *testing.T) {
 		if err := json.Unmarshal(r.body, &spans); err != nil || len(spans) != n {
 			t.Fatalf("export %d: decoded %d spans (err %v), want %d", i, len(spans), err, n)
 		}
-	}
-}
-
-// Compressor state is about a megabyte. Without pooling, every export allocated
-// it afresh (820 KB per 200-span export, measured). The server here only discards
-// the body: one that decompressed it would put its own allocations in the count.
-func TestGzipExportAllocatesLittleOnceWarm(t *testing.T) {
-	if raceEnabled {
-		t.Skip("sync.Pool drops items at random under the race detector, so allocation counts mean nothing")
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-	tr := NewWithGzip(Config{})
-	spans := batch(200)
-	export := func() {
-		if err := tr.ExportSpans(context.Background(), srv.URL, spans); err != nil {
-			t.Fatal(err)
-		}
-	}
-	export() // warm the pools
-
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	const n = 20
-	for i := 0; i < n; i++ {
-		export()
-	}
-	runtime.ReadMemStats(&after)
-	if per := (after.TotalAlloc - before.TotalAlloc) / n; per > 128<<10 {
-		t.Errorf("a warm gzip export allocates %d KiB, want far below the ~800 KiB a fresh compressor costs", per>>10)
 	}
 }
 

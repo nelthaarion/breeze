@@ -477,6 +477,8 @@ var resolvedByCaller = map[string]string{
 	// source tree located by construction rather than by argument.
 	"generateProject":               "scaffolds into os.MkdirTemp output",
 	"writeProvisionBuildFiles":      "writes into that temporary project directory",
+	"vendorBuildDependencies":       "vendors the graph of that temporary project directory",
+	"vendoringFailed":               "removes vendor trees it may have written inside that temporary project directory",
 	"vendorBreezeSource":            "copies this module's own source into a build context",
 	"rewriteGoModForVendoredBreeze": "edits the go.mod of that temporary project",
 	"writeTempConfig":               "writes a temporary file whose name it chooses",

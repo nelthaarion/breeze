@@ -20,6 +20,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -919,7 +920,7 @@ func TestCallerSuppliedEnvironmentCannotOverrideTheToken(t *testing.T) {
 // a way no tool reports.
 func TestGeneratedImageFilesAreCoherent(t *testing.T) {
 	// The proxy variant: no local source, so the version pin is what matters.
-	dockerfile := provisionDockerfile("v2.5.1", false)
+	dockerfile := provisionDockerfile("v2.5.1", false, false)
 	entrypoint := provisionEntrypoint()
 
 	// The token is read from the environment, and the script refuses without one: a
@@ -980,10 +981,10 @@ func TestGeneratedImageFilesAreCoherent(t *testing.T) {
 	if !strings.Contains(dockerfile, "@v2.5.1") {
 		t.Errorf("a released orchestrator does not pin its version:\n%s", dockerfile)
 	}
-	if strings.Contains(provisionDockerfile("(devel)", false), "@(devel)") {
+	if strings.Contains(provisionDockerfile("(devel)", false, false), "@(devel)") {
 		t.Error("a development version was used as a module version, which cannot resolve")
 	}
-	if !strings.Contains(provisionDockerfile("(devel)", false), "@latest") {
+	if !strings.Contains(provisionDockerfile("(devel)", false, false), "@latest") {
 		t.Error("a development build does not fall back to @latest")
 	}
 
@@ -1007,47 +1008,75 @@ func TestGeneratedImageFilesAreCoherent(t *testing.T) {
 	}
 }
 
-// TestVendoredDockerfileBuildsEverythingFromSource — the from-source variant has to
+// TestVendoredDockerfileBuildsEverythingFromSource — the from-source variants have to
 // produce all three binaries from the copied tree and consult the proxy for none of
 // them, or a development orchestrator provisions containers running published code it
 // was never built from.
 func TestVendoredDockerfileBuildsEverythingFromSource(t *testing.T) {
-	dockerfile := provisionDockerfile("v2.5.1", true)
-
-	// Nothing is installed from the module path: that is the whole point.
-	if strings.Contains(dockerfile, "go install") {
-		t.Errorf("the vendored Dockerfile still installs from the proxy:\n%s", dockerfile)
-	}
-	if strings.Contains(dockerfile, "@v2.5.1") || strings.Contains(dockerfile, "@latest") {
-		t.Error("the vendored Dockerfile pins a published version, which it does not use")
-	}
-
-	// All three binaries, each built from breeze-src/ or from the project beside it.
-	for _, want := range []string{
-		"-o /out/app .",
-		"-o /out/breeze-mcp ./cmd/breeze-mcp",
-		"-o /out/fleet-aggregator ./cmd/fleet-aggregator",
+	for _, shape := range []struct {
+		name         string
+		depsVendored bool
+	}{
+		{"online", false},
+		{"offline", true},
 	} {
-		if !strings.Contains(dockerfile, want) {
-			t.Errorf("the vendored Dockerfile does not build %q:\n%s", want, dockerfile)
-		}
-	}
-	// And each is copied into the runtime stage; a build stage that produces a binary
-	// nothing copies is a silent no-op.
-	for _, want := range []string{"/usr/local/bin/app", "/usr/local/bin/breeze-mcp",
-		"/usr/local/bin/fleet-aggregator"} {
-		if !strings.Contains(dockerfile, want) {
-			t.Errorf("the vendored Dockerfile does not install %s", want)
-		}
+		t.Run(shape.name, func(t *testing.T) {
+			dockerfile := provisionDockerfile("v2.5.1", true, shape.depsVendored)
+
+			// Nothing is installed from the module path: that is the whole point.
+			if strings.Contains(dockerfile, "go install") {
+				t.Errorf("the vendored Dockerfile still installs from the proxy:\n%s", dockerfile)
+			}
+			if strings.Contains(dockerfile, "@v2.5.1") || strings.Contains(dockerfile, "@latest") {
+				t.Error("the vendored Dockerfile pins a published version, which it does not use")
+			}
+
+			// All three binaries, each built from breeze-src/ or from the project beside it.
+			for _, want := range []string{
+				"-o /out/app .",
+				"-o /out/breeze-mcp ./cmd/breeze-mcp",
+				"-o /out/fleet-aggregator ./cmd/fleet-aggregator",
+			} {
+				if !strings.Contains(dockerfile, want) {
+					t.Errorf("the vendored Dockerfile does not build %q:\n%s", want, dockerfile)
+				}
+			}
+			// And each is copied into the runtime stage; a build stage that produces a binary
+			// nothing copies is a silent no-op.
+			for _, want := range []string{"/usr/local/bin/app", "/usr/local/bin/breeze-mcp",
+				"/usr/local/bin/fleet-aggregator"} {
+				if !strings.Contains(dockerfile, want) {
+					t.Errorf("the vendored Dockerfile does not install %s", want)
+				}
+			}
+
+			if !strings.Contains(dockerfile, "WORKDIR /src/"+vendoredBreezeDir) {
+				t.Errorf("the vendored Dockerfile never enters %s", vendoredBreezeDir)
+			}
+		})
 	}
 
-	if !strings.Contains(dockerfile, "WORKDIR /src/"+vendoredBreezeDir) {
-		t.Errorf("the vendored Dockerfile never enters %s", vendoredBreezeDir)
+	// The online shape resolves the module graph inside the container: the replace
+	// covers Breeze, not Breeze's own published dependencies, and the generated go.sum
+	// has no entries for those.
+	if dockerfile := provisionDockerfile("v2.5.1", true, false); !strings.Contains(dockerfile, "go mod tidy") {
+		t.Error("the online vendored Dockerfile does not tidy, so Breeze's own dependencies have no go.sum entries")
 	}
-	// tidy is required: the replace covers Breeze, not Breeze's own published
-	// dependencies, and the generated go.sum has no entries for those.
-	if !strings.Contains(dockerfile, "go mod tidy") {
-		t.Error("the vendored Dockerfile does not tidy, so Breeze's own dependencies have no go.sum entries")
+
+	// The offline shape has the whole graph under vendor/ already, and re-resolving any
+	// of it would put the proxy back into a build vendoring exists to keep it out of:
+	// three -mod=vendor builds, no tidy step, and no syntax directive — BuildKit resolves
+	// that frontend image from a registry, which is a network dependency of the same
+	// kind the vendoring removed.
+	dockerfile := provisionDockerfile("v2.5.1", true, true)
+	if got := strings.Count(dockerfile, "-mod=vendor"); got != 3 {
+		t.Errorf("the offline vendored Dockerfile carries %d -mod=vendor builds, want 3:\n%s", got, dockerfile)
+	}
+	if strings.Contains(dockerfile, "RUN go mod tidy") {
+		t.Error("the offline vendored Dockerfile still runs a tidy step, so the host vendoring bought nothing")
+	}
+	if strings.Contains(dockerfile, "syntax=docker/dockerfile") {
+		t.Error("the offline vendored Dockerfile carries a syntax directive, whose frontend image is a network dependency")
 	}
 }
 
@@ -1070,10 +1099,14 @@ func TestBuildImageTagTracksTheToolchain(t *testing.T) {
 		t.Errorf("buildImageTag() = %q, want the fallback %q for %s", tag, fallbackBuildImage, runtime.Version())
 	}
 
-	// Both variants use it, so neither can drift onto a stale pin.
-	for _, vendored := range []bool{true, false} {
-		if !strings.Contains(provisionDockerfile("v2.5.1", vendored), "FROM "+tag) {
-			t.Errorf("provisionDockerfile(vendored=%v) does not build in %s", vendored, tag)
+	// Every shape uses it, so none can drift onto a stale pin.
+	for _, shape := range []struct {
+		vendored     bool
+		depsVendored bool
+	}{{false, false}, {true, false}, {true, true}} {
+		if !strings.Contains(provisionDockerfile("v2.5.1", shape.vendored, shape.depsVendored), "FROM "+tag) {
+			t.Errorf("provisionDockerfile(vendored=%v, depsVendored=%v) does not build in %s",
+				shape.vendored, shape.depsVendored, tag)
 		}
 	}
 }
@@ -1100,19 +1133,22 @@ func TestProvisionedContainerConfinesItsOwnControlPlane(t *testing.T) {
 			containerWorkspaceDir, entrypoint)
 	}
 
-	// The flag and the tree have to be the same directory in both Dockerfile
-	// variants — vendored and from-proxy — because a provisioned service is built
-	// from whichever the orchestrator's own deployment produces.
-	for _, vendored := range []bool{true, false} {
-		dockerfile := provisionDockerfile("v2.5.1", vendored)
+	// The flag and the tree have to be the same directory in every Dockerfile shape —
+	// from-proxy, and from-source online and offline — because a provisioned service is
+	// built from whichever the orchestrator's own deployment produces.
+	for _, shape := range []struct {
+		vendored     bool
+		depsVendored bool
+	}{{false, false}, {true, false}, {true, true}} {
+		dockerfile := provisionDockerfile("v2.5.1", shape.vendored, shape.depsVendored)
 		if !strings.Contains(dockerfile, "WORKDIR "+containerWorkspaceDir) {
-			t.Errorf("provisionDockerfile(vendored=%v) does not use %s as its WORKDIR, so the "+
+			t.Errorf("provisionDockerfile(vendored=%v, depsVendored=%v) does not use %s as its WORKDIR, so the "+
 				"entrypoint's --workspace names a directory the project is not in",
-				vendored, containerWorkspaceDir)
+				shape.vendored, shape.depsVendored, containerWorkspaceDir)
 		}
 		if !strings.Contains(dockerfile, "/src "+containerWorkspaceDir) {
-			t.Errorf("provisionDockerfile(vendored=%v) does not copy the project into %s",
-				vendored, containerWorkspaceDir)
+			t.Errorf("provisionDockerfile(vendored=%v, depsVendored=%v) does not copy the project into %s",
+				shape.vendored, shape.depsVendored, containerWorkspaceDir)
 		}
 	}
 }
@@ -1165,5 +1201,98 @@ func TestWriteProvisionBuildFilesMakesTheEntrypointExecutable(t *testing.T) {
 	// checked where there is one to check.
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
 		t.Errorf("entrypoint.sh is not executable (mode %v)", info.Mode().Perm())
+	}
+}
+
+// TestWriteProvisionBuildFilesVendorsDependenciesWhenTheToolchainCan — when the
+// orchestrator's own machine can resolve the module graph, the Dockerfile it is handed
+// must be the offline shape, and both trees must be vendored, not only the project's:
+// the control binary and the Fleet Aggregator are built inside breeze-src, which is a
+// module of its own.
+//
+// The vendoring step is stubbed here; what a real `go mod vendor` produces is the
+// subject of provision_offline_test.go, which runs it for real.
+func TestWriteProvisionBuildFilesVendorsDependenciesWhenTheToolchainCan(t *testing.T) {
+	original := vendoredDeps
+	var called []string
+	vendoredDeps = func(dir string, subcommand ...string) error {
+		called = append(called, dir+" "+strings.Join(subcommand, " "))
+		return nil
+	}
+	t.Cleanup(func() { vendoredDeps = original })
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"),
+		[]byte("module example.com/vendored\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	notes, err := writeProvisionBuildFiles(dir, "v1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		dir + " tidy",
+		dir + " vendor",
+		filepath.Join(dir, vendoredBreezeDir) + " vendor",
+	}
+	if len(called) != len(want) {
+		t.Fatalf("vendoring ran %d commands (%v), want the project tidied and both trees vendored",
+			len(called), called)
+	}
+	for i, command := range want {
+		if called[i] != command {
+			t.Errorf("vendoring ran %q, want %q", called[i], command)
+		}
+	}
+
+	dockerfile, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dockerfile), "-mod=vendor") {
+		t.Errorf("the Dockerfile is not the offline shape, so the host vendoring bought nothing:\n%s", dockerfile)
+	}
+	if strings.Contains(string(dockerfile), "RUN go mod tidy") {
+		t.Error("the Dockerfile still tidies inside the image, so the build still needs the module proxy")
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "only for its base images") {
+		t.Errorf("the notes do not say what the vendoring bought: %v", notes)
+	}
+}
+
+// TestWriteProvisionBuildFilesFallsBackWhenVendoringCannot — a machine whose toolchain
+// or module cache cannot vendor (no toolchain at all is the extreme case) must still
+// get a Dockerfile that builds: the online from-source shape, which resolves the graph
+// inside the image.
+func TestWriteProvisionBuildFilesFallsBackWhenVendoringCannot(t *testing.T) {
+	original := vendoredDeps
+	vendoredDeps = func(string, ...string) error { return errors.New("no toolchain on this machine") }
+	t.Cleanup(func() { vendoredDeps = original })
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"),
+		[]byte("module example.com/fallback\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	notes, err := writeProvisionBuildFiles(dir, "v1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dockerfile, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dockerfile), "go mod tidy") {
+		t.Errorf("the fallback Dockerfile does not tidy, so a machine that cannot vendor cannot build either:\n%s", dockerfile)
+	}
+	if strings.Contains(string(dockerfile), "-mod=vendor") {
+		t.Error("the fallback Dockerfile builds against vendor/, which was never written here")
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "could not be vendored") {
+		t.Errorf("the notes do not say why the build needs the network: %v", notes)
 	}
 }

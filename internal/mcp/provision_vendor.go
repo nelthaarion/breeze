@@ -89,9 +89,12 @@ func vendorIncludesFile(name string) bool {
 
 	// Embedded assets. These are referenced by //go:embed directives, so the compiler
 	// requires them present even though nothing imports them: the dashboard's and
-	// scalar's templates, stylesheets and scripts.
+	// scalar's templates, stylesheets, scripts and logo. The logo is not source the
+	// compiler reads, but templates/public/* embeds the whole directory, and a
+	// provisioned dashboard serving every other asset except its own logo is a
+	// degraded image this filter produced.
 	switch filepath.Ext(name) {
-	case ".html", ".css", ".js", ".json", ".svg", ".ico", ".txt", ".tmpl", ".map":
+	case ".html", ".css", ".js", ".json", ".svg", ".ico", ".txt", ".tmpl", ".map", ".png":
 		return true
 	}
 	return false

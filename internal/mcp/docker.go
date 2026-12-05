@@ -146,7 +146,7 @@ func runDockerCommand(ctx context.Context, binary string, args ...string) (strin
 		}
 		// Docker's own message first: it is the specific one, and the exit status adds
 		// nothing a reader needs.
-		return text, fmt.Errorf("docker %s failed: %s", args[0], dockerFirstLine(text))
+		return text, fmt.Errorf("docker %s failed: %s", args[0], dockerErrorLine(text))
 	}
 	return text, nil
 }
@@ -165,6 +165,32 @@ func dockerFirstLine(text string) string {
 		}
 	}
 	return text
+}
+
+// dockerErrorLine returns the line a failed command put its actual diagnostic on.
+//
+// BuildKit — the default builder since Docker 23 — starts build output with a
+// banner ("#0 building with \"default\" instance using docker driver") that names
+// nothing at all, and reports the failure itself on ERROR: lines at the end: one
+// per failed step, then a summary ("ERROR: failed to solve: ..."). dockerFirstLine
+// would quote that banner and drop every one of them, so a build that failed because
+// the daemon could not pull the builder image — or because go mod tidy inside the
+// image could not reach the module proxy — surfaces as an error naming neither. The
+// last ERROR: line wins when there is one, because the summary names both the step
+// and the reason; the first non-empty line stays the fallback, because errors that
+// predate the build output (the daemon down, an unknown flag) put their whole
+// diagnostic on exactly that line.
+func dockerErrorLine(text string) string {
+	diagnostic := ""
+	for _, line := range strings.Split(text, "\n") {
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "ERROR:") {
+			diagnostic = trimmed
+		}
+	}
+	if diagnostic != "" {
+		return diagnostic
+	}
+	return dockerFirstLine(text)
 }
 
 // buildImage builds a context directory into a tagged image.

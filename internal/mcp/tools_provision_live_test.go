@@ -103,6 +103,7 @@ func TestLiveProvisionServiceReachableOnBothAddresses(t *testing.T) {
 		configInput: configInput{Config: map[string]any{"module": "example.com/" + name}},
 	})
 	if result.IsError {
+		skipIfEnvironmentalBuildFailure(t, "provision_service", result.Content[0].Text)
 		t.Fatalf("provision_service failed: %s", result.Content[0].Text)
 	}
 	got := structuredOf[provisionedResult](t, result)
@@ -235,6 +236,7 @@ func TestLiveProvisionFleetTracesFlowBetweenServices(t *testing.T) {
 		dockerOptions{},
 	)
 	if result.IsError {
+		skipIfEnvironmentalBuildFailure(t, "provision_fleet", result.Content[0].Text)
 		t.Fatalf("provision_fleet failed: %s", result.Content[0].Text)
 	}
 	report := structuredOf[fleetResult](t, result)

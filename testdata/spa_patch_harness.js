@@ -846,6 +846,16 @@ async function reactivity() {
   };
   breeze.poll('/slow', '#pollslow', 2);
   await new Promise((r)=>setTimeout(r, 48));
+  // Stop while a request is genuinely in flight, not whenever the sleep above
+  // happens to wake: a slow machine can stretch 48ms past a tick's completion
+  // and land in the gap before the next one, and then the abort assertion
+  // below reports the previous tick's settled signal instead of an aborted
+  // one. Waiting for inFlight makes the stop deliberate — that is what the
+  // check is about — and the timeout only bounds a poll that already died.
+  let stopDeadline = Date.now() + 500;
+  while (inFlight === 0 && Date.now() < stopDeadline) {
+    await new Promise((r)=>setTimeout(r, 1));
+  }
   breeze.stop('#pollslow');
   const stoppedCalls = slowCalls;
   await new Promise((r)=>setTimeout(r, 28));

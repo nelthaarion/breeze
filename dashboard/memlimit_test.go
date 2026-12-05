@@ -88,10 +88,21 @@ func TestGOMEMLIMIT_CausesMemoryReturnToOS(t *testing.T) {
 
 	// The actual RSS impact: HeapSys - HeapReleased = resident heap.
 	// This should be small (the scavenger returned most of it).
+	//
+	// The bound is measured against the live heap rather than a flat 50MB,
+	// because HeapSys - HeapReleased also contains everything the process
+	// keeps alive — in this test binary's case, the state earlier tests in
+	// the package retained. On a machine loaded enough for the GC to pace
+	// differently, that inherited live heap alone crosses a flat 50MB, and
+	// the test then reports a scavenger failure nothing here caused. The
+	// slack on top of HeapAlloc is a few GC cycles of not-yet-scavenged idle
+	// pages; the 200MB this test allocated is measured separately, by
+	// HeapReleased and the released/idle ratio above.
 	resident := ms.HeapSys - ms.HeapReleased
 	t.Logf("  Resident heap (HeapSys - HeapReleased): %d bytes (%.1f MB)", resident, float64(resident)/1024/1024)
-	if resident > 50*1024*1024 {
-		t.Errorf("Resident heap too high: %d bytes (> 50MB — memory not returned to OS)", resident)
+	if resident > ms.HeapAlloc+30*1024*1024 {
+		t.Errorf("Resident heap too high: %d bytes (> HeapAlloc %d + 30MB — memory not returned to OS)",
+			resident, ms.HeapAlloc)
 	}
 }
 

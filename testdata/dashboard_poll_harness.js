@@ -234,7 +234,8 @@ async function run() {
   check('theme change redraws fleet cards, topology and traces', fleetCards===1 && fleetTopology===1 && fleetTraces===1);
   check('theme change makes no API reloads', redundantFetches===0);
 
-  // Fleet's four-way load is single-flight too: changing a filter while the
+  // Fleet's load is a single-flight five-way batch (services, topology,
+  // incidents, contract violations, traces): changing a filter while the
   // previous fetch is pending aborts the old batch, and its finally handler
   // must not clear the loading flag owned by the newer batch.
   const fleetSourceStart = source.indexOf('var _fleetLoadController = null;');
@@ -242,6 +243,7 @@ async function run() {
   check('Fleet loader source is available for the regression harness', fleetSourceStart >= 0 && fleetSourceEnd > fleetSourceStart);
   class DeferredAbortController extends FakeAbortController {}
   const fleetEntries=[];
+  const fleetViolationRenders=[];
   const fleetContext={
     S:{fleet:{cursor:'',hasMore:false,loading:false,traces:[],topology:null,services:[],incidents:[],playback:null}},
     AbortController:DeferredAbortController, Promise, encodeURIComponent,
@@ -261,45 +263,53 @@ async function run() {
       });
     },
     renderFleetCards:function(){}, renderFleetTopology:function(){}, renderFleetTraces:function(){},
+    renderFleetViolations:function(groups){fleetViolationRenders.push(groups);},
   };
   vm.createContext(fleetContext);
   vm.runInContext(source.slice(fleetSourceStart, fleetSourceEnd), fleetContext, {filename:'dashboard-fleet-loader.js'});
   const fleetPageController=new DeferredAbortController();
   const oldFleetLoad=fleetContext.loadFleet(false,fleetPageController.signal);
-  const oldFleetEntries=fleetEntries.slice(0,4);
+  const oldFleetEntries=fleetEntries.slice(0,5);
   const freshFleetLoad=fleetContext.loadFleet(false,fleetPageController.signal);
-  check('new Fleet load aborts every request in the superseded batch', oldFleetEntries.length===4 && oldFleetEntries.every(function(entry){return entry.signal.aborted;}));
+  check('new Fleet load aborts every request in the superseded batch', oldFleetEntries.length===5 && oldFleetEntries.every(function(entry){return entry.signal.aborted;}));
   check('new Fleet batch owns the loading state', fleetContext.S.fleet.loading===true);
-  const currentEntries=fleetEntries.slice(4,8);
+  const currentEntries=fleetEntries.slice(5,10);
   currentEntries.forEach(function(entry){
     if(entry.path==='fleet/services') entry.resolve([{name:'fresh-service'}]);
     else if(entry.path==='fleet/topology') entry.resolve({nodes:[{name:'fresh-service'}]});
     else if(entry.path.indexOf('fleet/traces?')===0) entry.resolve({traces:[{trace_id:'fresh-trace'}],has_more:true,next_cursor:'fresh-cursor'});
     else if(entry.path==='fleet/incidents') entry.resolve([{id:'fresh-incident'}]);
+    else if(entry.path==='fleet/violations') entry.resolve([{kind:'fresh-violation'}]);
   });
   await freshFleetLoad;
   await oldFleetLoad;
   check('fresh Fleet response wins over the aborted request', fleetContext.S.fleet.services[0].name==='fresh-service' && fleetContext.S.fleet.traces[0].trace_id==='fresh-trace');
   check('Fleet completion stores incidents and clears loading', fleetContext.S.fleet.incidents[0].id==='fresh-incident' && fleetContext.S.fleet.loading===false);
+  check('Fleet completion renders contract violations', fleetViolationRenders.length===1 && fleetViolationRenders[0].length===1 && fleetViolationRenders[0][0].kind==='fresh-violation');
 
   fleetContext.S.fleet.cursor='page-three-cursor';
-  fleetContext.S.fleet.traces=[{trace_id:'page-one-trace'},{trace_id:'page-two-trace'}];
+  fleetContext.S.fleet.paged=true;
+  fleetContext.S.fleet.traces=[{trace_id:'page-one-trace',start_ns:100},{trace_id:'page-two-trace',start_ns:90}];
   const refreshFleetLoad=fleetContext.loadFleet(false,fleetPageController.signal,true);
-  const refreshEntries=fleetEntries.slice(8,11);
-  check('Fleet background refresh skips the paginated trace endpoint', refreshEntries.length===3 && !refreshEntries.some(function(entry){return entry.path.indexOf('fleet/traces?')===0;}));
+  const refreshEntries=fleetEntries.slice(10,15);
+  const refreshTraceEntry=refreshEntries.find(function(entry){return entry.path.indexOf('fleet/traces?')===0;});
+  check('Fleet background refresh reloads the newest traces page too', refreshEntries.length===5 && !!refreshTraceEntry);
+  check('Fleet background refresh asks for the newest page, not the next cursor page', !!refreshTraceEntry && refreshTraceEntry.path.indexOf('cursor=')===-1);
   refreshEntries.forEach(function(entry){
     if(entry.path==='fleet/services') entry.resolve([{name:'refreshed-service'}]);
     else if(entry.path==='fleet/topology') entry.resolve({nodes:[{name:'refreshed-service'}]});
+    else if(entry.path.indexOf('fleet/traces?')===0) entry.resolve({traces:[{trace_id:'refreshed-trace',start_ns:120}],has_more:true,next_cursor:'refresh-cursor'});
     else if(entry.path==='fleet/incidents') entry.resolve([{id:'refreshed-incident'}]);
+    else if(entry.path==='fleet/violations') entry.resolve([{kind:'refreshed-violation'}]);
   });
   await refreshFleetLoad;
-  check("Fleet background refresh preserves the user page cursor and loaded traces", fleetContext.S.fleet.cursor==='page-three-cursor' && fleetContext.S.fleet.traces.length===2 && fleetContext.S.fleet.traces[1].trace_id==='page-two-trace');
+  check("Fleet background refresh preserves the user page cursor and loaded traces", fleetContext.S.fleet.cursor==='page-three-cursor' && fleetContext.S.fleet.traces.length===3 && fleetContext.S.fleet.traces[0].trace_id==='refreshed-trace' && fleetContext.S.fleet.traces[1].trace_id==='page-one-trace' && fleetContext.S.fleet.traces[2].trace_id==='page-two-trace');
   check('Fleet background refresh updates summary data', fleetContext.S.fleet.services[0].name==='refreshed-service' && fleetContext.S.fleet.incidents[0].id==='refreshed-incident');
 
   const finalFleetLoad=fleetContext.loadFleet(false,fleetPageController.signal);
-  const finalFleetEntries=fleetEntries.slice(11,15);
+  const finalFleetEntries=fleetEntries.slice(15,20);
   fleetPageController.abort();
-  check('leaving Fleet aborts the current four-request batch', finalFleetEntries.length===4 && finalFleetEntries.every(function(entry){return entry.signal.aborted;}));
+  check('leaving Fleet aborts the current five-request batch', finalFleetEntries.length===5 && finalFleetEntries.every(function(entry){return entry.signal.aborted;}));
   await finalFleetLoad;
   check('aborted Fleet load releases loading state', fleetContext.S.fleet.loading===false);
 

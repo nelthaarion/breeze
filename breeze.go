@@ -887,9 +887,13 @@ func (s *Breeze) OnClose(c gnetplus.Conn, err error) gnetplus.Action {
 	// context, which gnet discards when the connection is torn down — so
 	// there is no global map entry to clean up here anymore.
 
-	// WebSocket cleanup on unexpected close (e.g. TCP RST, network drop).
+	// WebSocket cleanup when the socket goes: a TCP RST or network drop, or the
+	// socket being closed after a Close frame was sent. The handler is told the code
+	// this side closed with if it did, and otherwise 1006 — no Close frame arrived.
 	if state, ok := s.isWSConn(fd); ok {
-		s.cleanupWS(fd, state.wc, state, 1006, "abnormal closure")
+		code, reason := state.closeInfo()
+		s.cleanupWS(fd, state.wc, state, code, reason)
+		s.dropWSConn(fd, state)
 	}
 
 	return gnetplus.None

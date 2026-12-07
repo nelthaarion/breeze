@@ -458,7 +458,7 @@ func (s *Breeze) closeWebSockets() {
 // first seals the dispatch queue and wins, and the socket close is asynchronous
 // (gnet queues it on the event loop), so the only way to make the code
 // deterministic is to seal it from here. The second arrival is a no-op: the
-// queue is sealed and the registry entry is gone.
+// queue is already sealed. The registry entry goes when the socket does.
 //
 // Sealing through cleanupWS rather than calling the handler directly is the
 // point of requirement 3. The queue is why OnClose cannot overtake a message

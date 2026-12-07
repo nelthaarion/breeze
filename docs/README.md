@@ -33,6 +33,7 @@ subsystem, pointing at the document that covers it in full.
 | OpenAPI / Scalar | [`scalar.md`](./scalar.md) | Spec generation from route tags, the Scalar UI, `llms.txt` |
 | Migrations | [`migrate.md`](./migrate.md) | Migration pairs, the runner, `breeze migrate`, `breeze makemigration` |
 | HTTP client | [`client.md`](./client.md) | The gnet-backed outbound client, connection reuse, timeouts |
+| WebSocket | [`websocket.md`](./websocket.md) | Server and dialler, ordering guarantees, closing handshake, compression, heartbeat, origin policy, topics |
 | MCP | [`mcp-walkthrough.md`](./mcp-walkthrough.md) | Modes, scopes, workspaces, stdio vs network, in-process, provisioning |
 
 ## Tooling

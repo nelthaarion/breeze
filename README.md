@@ -349,13 +349,39 @@ hub := app.WebSocket("/ws", &breeze.WSHandlerFunc{
 })
 ```
 
-Binary & text frames, ping/pong, fragmentation, graceful close — all RFC 6455.
+Binary & text frames, ping/pong, fragmentation, a real closing handshake, UTF-8
+validation — RFC 6455, plus `permessage-deflate` (RFC 7692).
 
 A connection's messages reach its handler **in the order the peer sent them**, one
 at a time. Delivery is per-connection FIFO, so a handler parsing a stream can rely
-on it; two different connections are still handled concurrently. `OnClose` runs
-after every message already delivered, so per-connection state torn down there
-cannot be used afterwards.
+on it; two different connections are still handled concurrently. `OnConnect` is
+first and `OnClose` is last — it runs after every message already delivered, so
+per-connection state torn down there cannot be used afterwards.
+
+### Options
+
+`WebSocketWithOptions` takes the rest of what a WebSocket endpoint needs. Every field
+is off at its zero value, so an endpoint that sets none behaves as before.
+
+```go
+hub := app.WebSocketWithOptions("/ws", handler, breeze.WSOptions{
+	AllowedOrigins:    []string{"https://app.example.com"}, // cross-site hijacking defence
+	Subprotocols:      []string{"chat.v2", "chat.v1"},
+	MaxMessageSize:    1 << 20,
+	EnableCompression: true, CompressionLevel: flate.BestSpeed, CompressionThreshold: 256,
+	PingInterval:      20 * time.Second,
+	IdleTimeout:       70 * time.Second,
+	MaxBufferedAmount: 4 << 20, // drop a peer that stops reading
+	OnUpgrade: func(ctx *breeze.Context, c *breeze.WSConn) {
+		c.SetUserData(session(ctx)) // the request is gone once upgraded
+	},
+})
+```
+
+Rooms are built in — `c.Subscribe("room:1")`, `hub.Publish("room:1", op, msg)` — and a
+broadcast encodes and compresses its message once for every recipient. The full
+reference, including what `OnClose` reports and the behaviour changes of this
+release, is [`docs/websocket.md`](./docs/websocket.md).
 
 ### Dialling out
 

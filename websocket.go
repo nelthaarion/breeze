@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"math"
 	"net"
@@ -39,13 +40,48 @@ const (
 // configured limit (default 64 KiB for control frames is always 125 B).
 var ErrFrameTooLarge = errors.New("websocket: frame payload too large")
 
+var (
+	// ErrWSConnClosed is returned by a send on a connection that is closed or
+	// closing. Its text is what Send always returned; it is now a value callers
+	// can compare against.
+	ErrWSConnClosed = errors.New("websocket: connection closed")
+
+	// ErrWSSlowConsumer is returned by a send on a connection whose peer is not
+	// reading: more than WSOptions.MaxBufferedAmount bytes were already waiting to
+	// be delivered. The connection is closed with 1008 as it returns.
+	ErrWSSlowConsumer = errors.New("websocket: peer is not reading (send buffer limit exceeded)")
+
+	// ErrWSBadOpcode is returned by Send for an opcode that is not a data or
+	// ping/pong opcode. A Close frame has its own method, and a continuation
+	// frame only exists inside a fragmented message.
+	ErrWSBadOpcode = errors.New("websocket: invalid opcode for Send")
+
+	errWSPayloadTooLarge = errors.New("websocket: payload too large")
+)
+
+// parseWSFrame reports, through its second return value, what a frame header
+// meant. Zero is "not enough bytes yet" and a positive value is the number of bytes
+// consumed; the negative values are why a frame was refused.
+const (
+	// wsParseProtocolError is a violation of the framing rules: a reserved bit or
+	// opcode, a fragmented or oversized control frame, an unmasked client frame.
+	wsParseProtocolError = -1
+	// wsParseTooBig is a frame announcing a payload over the connection's limit.
+	// It is its own result because RFC 6455 gives it its own close code, 1009,
+	// where every other violation is 1002.
+	wsParseTooBig = -2
+)
+
 // ─── WebSocket frame ──────────────────────────────────────────────────────────
 
 // wsFrame holds a fully decoded WebSocket frame.
 // It is allocated from wsFramePool to reduce GC pressure.
 type wsFrame struct {
-	opcode  byte
-	fin     bool
+	opcode byte
+	fin    bool
+	// rsv1 marks the first frame of a permessage-deflate compressed message. It
+	// is only ever set when the connection negotiated compression.
+	rsv1    bool
 	payload []byte
 }
 
@@ -62,6 +98,7 @@ func (f *wsFrame) release() {
 
 	f.opcode = 0
 	f.fin = false
+	f.rsv1 = false
 	f.payload = nil
 	wsFramePool.Put(f)
 }
@@ -70,7 +107,11 @@ func (f *wsFrame) release() {
 
 // wsHandshakeResponse builds a minimal RFC 6455 upgrade response.
 // We write directly into a stack-local byte slice to avoid fmt.Sprintf.
-func wsHandshakeResponse(key string) []byte {
+//
+// subprotocol and extensions are the optional negotiated headers and may be empty.
+// Both are produced by this package from validated tokens, never copied from the
+// request, so neither can carry a line break into the response.
+func wsHandshakeResponse(key, subprotocol, extensions string) []byte {
 	// Sec-WebSocket-Accept = base64(SHA-1(key + GUID))
 	h := sha1.New()
 	h.Write([]byte(key))
@@ -83,7 +124,18 @@ func wsHandshakeResponse(key string) []byte {
 	resp = append(resp, "Connection: Upgrade\r\n"...)
 	resp = append(resp, "Sec-WebSocket-Accept: "...)
 	resp = append(resp, accept...)
-	resp = append(resp, "\r\n\r\n"...)
+	resp = append(resp, "\r\n"...)
+	if subprotocol != "" {
+		resp = append(resp, "Sec-WebSocket-Protocol: "...)
+		resp = append(resp, subprotocol...)
+		resp = append(resp, "\r\n"...)
+	}
+	if extensions != "" {
+		resp = append(resp, "Sec-WebSocket-Extensions: "...)
+		resp = append(resp, extensions...)
+		resp = append(resp, "\r\n"...)
+	}
+	resp = append(resp, "\r\n"...)
 	return resp
 }
 
@@ -95,7 +147,8 @@ func wsHandshakeResponse(key string) []byte {
 //
 //	frame, consumed — a fully decoded frame and the number of bytes consumed.
 //	nil, 0          — not enough data yet; caller should wait for more bytes.
-//	nil, -1         — protocol error; caller should close the connection.
+//	nil, -1         — protocol error; caller should close the connection (1002).
+//	nil, -2         — the frame announces more than maxPayload; close with 1009.
 //
 // Masking is validated and unmasked in-place on a copy so the caller can hold
 // the payload slice without worrying about aliasing.
@@ -107,31 +160,44 @@ func wsHandshakeResponse(key string) []byte {
 //   - The mask-XOR inner loop uses 32-bit word operations (4 bytes at a time)
 //     to keep throughput high on large payloads.
 func parseWSFrame(buf []byte, maxPayload int) (frame *wsFrame, consumed int) {
-	return parseWSFrameWithMask(buf, maxPayload, false)
+	return parseWSFrameOpts(buf, maxPayload, false, false)
 }
 
 // parseWSFrameWithMask parses one RFC 6455 frame. requireMasked is true only
 // on the server receive path; the same decoder is also used by the client read
 // pump, where server-to-client frames must be unmasked.
 func parseWSFrameWithMask(buf []byte, maxPayload int, requireMasked bool) (frame *wsFrame, consumed int) {
+	return parseWSFrameOpts(buf, maxPayload, requireMasked, false)
+}
+
+// parseWSFrameOpts is the decoder behind the two above. allowRSV1 is true on a
+// connection that negotiated permessage-deflate, where RSV1 on the first frame of a
+// data message means "this message is compressed" (RFC 7692 §6). Everywhere else
+// — RSV2 and RSV3 always, RSV1 with no extension, RSV1 on a continuation or a
+// control frame — a reserved bit is a protocol error (RFC 6455 §5.2).
+func parseWSFrameOpts(buf []byte, maxPayload int, requireMasked, allowRSV1 bool) (frame *wsFrame, consumed int) {
 	if len(buf) < 2 {
 		return nil, 0
 	}
 
 	b0, b1 := buf[0], buf[1]
 	fin := b0&0x80 != 0
-	// RSV1-3 must be 0 (no extensions negotiated).
-	if b0&0x70 != 0 {
-		return nil, -1
-	}
 	opcode := b0 & 0x0F
+	// RSV2 and RSV3 are never negotiated.
+	if b0&0x30 != 0 {
+		return nil, wsParseProtocolError
+	}
+	rsv1 := b0&0x40 != 0
+	if rsv1 && (!allowRSV1 || (opcode != wsOpText && opcode != wsOpBinary)) {
+		return nil, wsParseProtocolError
+	}
 	if opcode != wsOpContinuation && opcode != wsOpText && opcode != wsOpBinary &&
 		opcode != wsOpClose && opcode != wsOpPing && opcode != wsOpPong {
-		return nil, -1
+		return nil, wsParseProtocolError
 	}
 	masked := b1&0x80 != 0
 	if requireMasked && !masked {
-		return nil, -1
+		return nil, wsParseProtocolError
 	}
 	payLen := int(b1 & 0x7F)
 
@@ -144,10 +210,10 @@ func parseWSFrameWithMask(buf []byte, maxPayload int, requireMasked bool) (frame
 	isControl := opcode >= wsOpClose
 	if isControl {
 		if payLen > wsMaxControlPayload {
-			return nil, -1 // control frame payload exceeds 125 bytes
+			return nil, wsParseProtocolError // control frame payload exceeds 125 bytes
 		}
 		if !fin {
-			return nil, -1 // control frames must not be fragmented
+			return nil, wsParseProtocolError // control frames must not be fragmented
 		}
 	}
 
@@ -164,15 +230,18 @@ func parseWSFrameWithMask(buf []byte, maxPayload int, requireMasked bool) (frame
 			return nil, 0
 		}
 		v := binary.BigEndian.Uint64(buf[offset:])
-		if v&(uint64(1)<<63) != 0 || v > uint64(maxPayload) {
-			return nil, -1
+		if v&(uint64(1)<<63) != 0 {
+			return nil, wsParseProtocolError // RFC 6455 §5.2: the top bit must be 0
+		}
+		if v > uint64(maxPayload) {
+			return nil, wsParseTooBig
 		}
 		payLen = int(v)
 		offset += 8
 	}
 
 	if payLen > maxPayload {
-		return nil, -1
+		return nil, wsParseTooBig
 	}
 
 	var maskKey [4]byte
@@ -189,7 +258,7 @@ func parseWSFrameWithMask(buf []byte, maxPayload int, requireMasked bool) (frame
 	// the parsing logic above has a bug — reject the frame rather than
 	// silently reading corrupt data.
 	if offset > wsMaxFrameHeader {
-		return nil, -1
+		return nil, wsParseProtocolError
 	}
 
 	if len(buf) < offset+payLen {
@@ -207,6 +276,7 @@ func parseWSFrameWithMask(buf []byte, maxPayload int, requireMasked bool) (frame
 	f := wsFramePool.Get().(*wsFrame)
 	f.opcode = opcode
 	f.fin = fin
+	f.rsv1 = rsv1
 	f.payload = payload
 
 	return f, offset + payLen
@@ -229,69 +299,41 @@ func unmaskXOR(p []byte, key [4]byte) {
 
 // ─── Frame builder ────────────────────────────────────────────────────────────
 
+// wsFrameHeaderSize is the length of a frame header for a payload of n bytes,
+// without the four-byte masking key.
+func wsFrameHeaderSize(n int) int {
+	switch {
+	case n <= 125:
+		return 2
+	case n <= 65535:
+		return 4
+	default:
+		return 10
+	}
+}
+
 // buildWSFrame encodes a server-to-client frame (never masked per RFC 6455).
 // For small payloads (≤ 125 B) the result fits in a stack buffer.
 func buildWSFrame(opcode byte, payload []byte) []byte {
-	payLen := len(payload)
-
-	var headerSize int
-	switch {
-	case payLen <= 125:
-		headerSize = 2
-	case payLen <= 65535:
-		headerSize = 4
-	default:
-		headerSize = 10
-	}
-
-	if payLen > math.MaxInt-headerSize {
-		return nil
-	}
-
-	frameLen := headerSize + payLen
-	frame := make([]byte, frameLen)
-	frame[0] = 0x80 | opcode // FIN=1
-	switch {
-	case payLen <= 125:
-		frame[1] = byte(payLen)
-	case payLen <= 65535:
-		frame[1] = 126
-		binary.BigEndian.PutUint16(frame[2:], uint16(payLen))
-	default:
-		frame[1] = 127
-		binary.BigEndian.PutUint64(frame[2:], uint64(payLen))
-	}
-	copy(frame[headerSize:], payload)
-	return frame
+	return buildWSFrameEx(opcode, payload, false, false)
 }
 
-// ─── WSConn ───────────────────────────────────────────────────────────────────
-
-// buildWSFrameMasked encodes a client-to-server frame.
+// buildWSFrameEx encodes one complete (FIN=1) frame.
 //
-// RFC 6455 §5.3 requires a client to mask every frame it sends, with a fresh
-// 32-bit key per frame from a source unpredictable to the peer. A conforming
-// server closes the connection on an unmasked client frame — Breeze's own
-// parseWSFrame tolerates both, but that is not something to rely on when the
-// peer may be any implementation.
-//
-// crypto/rand, not math/rand: the masking key exists to stop a hostile
-// intermediary steering the plaintext of a proxied stream, so a predictable
-// sequence defeats the point. A read failure returns nil, which Send reports as
-// an error rather than sending an unmasked frame.
-func buildWSFrameMasked(opcode byte, payload []byte) []byte {
+// rsv1 marks the payload as a permessage-deflate compressed message, and mask
+// selects the client-to-server encoding. A masked frame needs a fresh 32-bit key
+// per frame from a source unpredictable to the peer (RFC 6455 §5.3): the key
+// exists to stop a hostile intermediary steering the plaintext of a proxied
+// stream, so it comes from crypto/rand, not math/rand. A read failure returns
+// nil, which a send reports as an error rather than sending an unmasked frame.
+func buildWSFrameEx(opcode byte, payload []byte, rsv1, mask bool) []byte {
 	payLen := len(payload)
-
-	var headerSize int
-	switch {
-	case payLen <= 125:
-		headerSize = 2
-	case payLen <= 65535:
-		headerSize = 4
-	default:
-		headerSize = 10
+	headerSize := wsFrameHeaderSize(payLen)
+	maskBit := byte(0)
+	if mask {
+		headerSize += 4 // mask key
+		maskBit = 0x80
 	}
-	headerSize += 4 // mask key
 
 	if payLen > math.MaxInt-headerSize {
 		return nil
@@ -299,15 +341,23 @@ func buildWSFrameMasked(opcode byte, payload []byte) []byte {
 
 	frame := make([]byte, headerSize+payLen)
 	frame[0] = 0x80 | opcode // FIN=1
+	if rsv1 {
+		frame[0] |= 0x40
+	}
 	switch {
 	case payLen <= 125:
-		frame[1] = 0x80 | byte(payLen)
+		frame[1] = maskBit | byte(payLen)
 	case payLen <= 65535:
-		frame[1] = 0x80 | 126
+		frame[1] = maskBit | 126
 		binary.BigEndian.PutUint16(frame[2:], uint16(payLen))
 	default:
-		frame[1] = 0x80 | 127
+		frame[1] = maskBit | 127
 		binary.BigEndian.PutUint64(frame[2:], uint64(payLen))
+	}
+
+	if !mask {
+		copy(frame[headerSize:], payload)
+		return frame
 	}
 
 	var key [4]byte
@@ -322,6 +372,17 @@ func buildWSFrameMasked(opcode byte, payload []byte) []byte {
 		unmaskXOR(frame[headerSize:], key)
 	}
 	return frame
+}
+
+// buildWSFrameMasked encodes a client-to-server frame.
+//
+// RFC 6455 §5.3 requires a client to mask every frame it sends, with a fresh
+// 32-bit key per frame from a source unpredictable to the peer. A conforming
+// server closes the connection on an unmasked client frame — Breeze's own
+// parseWSFrame tolerates both, but that is not something to rely on when the
+// peer may be any implementation.
+func buildWSFrameMasked(opcode byte, payload []byte) []byte {
+	return buildWSFrameEx(opcode, payload, false, true)
 }
 
 // ─── WSConn ───────────────────────────────────────────────────────────────────
@@ -343,7 +404,8 @@ type wsRawConn interface {
 	RemoteAddr() net.Addr
 }
 
-// ─── WSConn ───────────────────────────────────────────────────────────────────
+// wsConnSeq numbers connections for WSConn.ID.
+var wsConnSeq atomic.Uint64
 
 // WSConn wraps a connection with WebSocket framing and is the handle
 // exposed to user handlers.
@@ -364,9 +426,39 @@ type WSConn struct {
 	// connection this is.
 	client bool
 
-	// fragBuf accumulates continuation frames until FIN=1.
-	fragBuf []byte
-	fragOp  byte
+	// id numbers the connection, from 1. Zero for a hand-built WSConn.
+	id uint64
+
+	// subprotocol is the one negotiated on an accepted connection. A dialled
+	// connection keeps its own in clientState.
+	subprotocol string
+
+	// remote is the peer's address as read at the upgrade, for an accepted
+	// connection. gnet clears a connection's address when it closes, and reading it
+	// from another goroutine at that moment is a data race, so it is captured once
+	// while the connection is known to be open; it also keeps the address available
+	// to OnClose, where the live one is already gone.
+	remote string
+
+	// state is the accepted connection's server-side bookkeeping: message
+	// assembly, the ordered dispatch queue and the close handshake. Nil for a
+	// dialled connection, which is driven by its own read pump instead.
+	state *wsConnState
+
+	// deflate is non-nil when permessage-deflate was negotiated, and decides how
+	// outgoing data messages are encoded. Immutable after the handshake.
+	deflate *wsDeflateConfig
+
+	// maxBuffered bounds the bytes a peer may leave unread before it is dropped
+	// as a slow consumer; zero disables the accounting. queued is what has been
+	// handed to the event loop and not yet written, and obuf is the loop's own
+	// outbound buffer as of the last completed write. See write.
+	maxBuffered int64
+	queued      atomic.Int64
+	obuf        atomic.Int64
+
+	// user is the application's per-connection value; see SetUserData.
+	user atomic.Pointer[wsUserData]
 
 	// clientState is nil for an accepted connection. It carries what only a
 	// dialled one needs: the read pump's handler registration and its close
@@ -379,25 +471,116 @@ type WSConn struct {
 	clientReader *wsClientReader
 }
 
-// Send writes a text or binary message to this specific client.
-// It is safe to call from any goroutine.
-func (wc *WSConn) Send(opcode byte, payload []byte) error {
-	if wc.closed.Load() {
-		return errors.New("websocket: connection closed")
+// wsUserData boxes the application value so atomic.Pointer can hold values of
+// differing concrete types, which atomic.Value would panic on.
+type wsUserData struct{ v any }
+
+// ID returns a number identifying this connection within the process, assigned in
+// the order connections were accepted or dialled, from 1. It is meant for logs and
+// as a map key that does not keep the connection alive; zero means a WSConn that
+// was not created by Breeze.
+func (wc *WSConn) ID() uint64 { return wc.id }
+
+// SetUserData attaches one application value to the connection — a session, a
+// user id, a struct of per-client state — so a handler does not need a side map
+// keyed by *WSConn and the lock that goes with it. Safe from any goroutine.
+func (wc *WSConn) SetUserData(v any) { wc.user.Store(&wsUserData{v: v}) }
+
+// UserData returns what SetUserData stored, or nil.
+func (wc *WSConn) UserData() any {
+	if u := wc.user.Load(); u != nil {
+		return u.v
 	}
-	frame := wc.buildFrame(opcode, payload)
-	if frame == nil {
-		return errors.New("websocket: payload too large")
-	}
-	return wc.conn.AsyncWrite(frame, nil)
+	return nil
 }
 
-// buildFrame encodes one frame for this connection's role.
-func (wc *WSConn) buildFrame(opcode byte, payload []byte) []byte {
-	if wc.client {
-		return buildWSFrameMasked(opcode, payload)
+// IsClosed reports whether the connection is closed or closing: Close has been
+// called on it, the peer has sent a Close frame, or the socket has gone.
+func (wc *WSConn) IsClosed() bool { return wc.closed.Load() }
+
+// BufferedAmount is how many bytes this connection has accepted for sending and
+// the network has not yet taken. It is tracked only when WSOptions.MaxBufferedAmount
+// is set — the accounting costs an allocation per send, so it is not on for
+// everyone — and is zero otherwise.
+func (wc *WSConn) BufferedAmount() int64 { return wc.queued.Load() + wc.obuf.Load() }
+
+// Send writes a message to this specific client. opcode is WsOpText or WsOpBinary;
+// a ping or pong opcode sends that control frame. It is safe to call from any
+// goroutine.
+//
+// When permessage-deflate was negotiated and the payload is worth it, the message
+// is compressed. The payload is copied before Send returns, so the caller may
+// reuse it.
+func (wc *WSConn) Send(opcode byte, payload []byte) error {
+	switch opcode {
+	case wsOpText, wsOpBinary:
+	case wsOpPing:
+		return wc.Ping(payload)
+	case wsOpPong:
+		return wc.Pong(payload)
+	default:
+		return ErrWSBadOpcode
 	}
-	return buildWSFrame(opcode, payload)
+	if wc.closed.Load() {
+		return ErrWSConnClosed
+	}
+	frame := wc.buildDataFrame(opcode, payload)
+	if frame == nil {
+		return errWSPayloadTooLarge
+	}
+	return wc.write(frame)
+}
+
+// buildDataFrame encodes one data message for this connection, compressed when
+// the connection negotiated compression and the message is worth compressing.
+func (wc *WSConn) buildDataFrame(opcode byte, payload []byte) []byte {
+	if wc.deflate != nil {
+		if packed := wc.deflate.compress(payload); packed != nil {
+			return buildWSFrameEx(opcode, packed, true, wc.client)
+		}
+	}
+	return buildWSFrameEx(opcode, payload, false, wc.client)
+}
+
+// buildFrame encodes one uncompressed frame for this connection's role.
+func (wc *WSConn) buildFrame(opcode byte, payload []byte) []byte {
+	return buildWSFrameEx(opcode, payload, false, wc.client)
+}
+
+// write hands a finished frame to the transport.
+//
+// With MaxBufferedAmount set it also keeps count of what the peer has not taken.
+// A peer that stops reading is otherwise free to make the server hold everything
+// sent to it: gnet queues an unwritable frame in the connection's outbound buffer
+// and nothing bounds that, so one dead or hostile client subscribed to a busy
+// broadcast grows the process until the kernel kills it.
+//
+// The completion callback runs on the connection's event loop right after the
+// write, which is the only place gnet's outbound-buffer size can be read without a
+// race; the figure it leaves behind is what the next send is checked against.
+func (wc *WSConn) write(frame []byte) error {
+	limit := wc.maxBuffered
+	if limit <= 0 {
+		return wc.conn.AsyncWrite(frame, nil)
+	}
+
+	n := int64(len(frame))
+	if wc.queued.Add(n)+wc.obuf.Load() > limit {
+		wc.queued.Add(-n)
+		wc.closeNow(WsClosePolicyViolation, "slow consumer")
+		return ErrWSSlowConsumer
+	}
+	err := wc.conn.AsyncWrite(frame, func(c gnetplus.Conn, _ error) error {
+		wc.queued.Add(-n)
+		if c != nil {
+			wc.obuf.Store(int64(c.OutboundBuffered()))
+		}
+		return nil
+	})
+	if err != nil {
+		wc.queued.Add(-n)
+	}
+	return err
 }
 
 // SendText is a convenience wrapper for text messages.
@@ -410,13 +593,41 @@ func (wc *WSConn) SendBinary(msg []byte) error {
 	return wc.Send(wsOpBinary, msg)
 }
 
-// Close sends a Close frame then marks the connection closed.
+// SendJSON marshals v with encoding/json and sends it as a text message.
+func (wc *WSConn) SendJSON(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return wc.Send(wsOpText, b)
+}
+
+// SendPrepared sends a message encoded ahead of time. See [WSPreparedMessage].
+func (wc *WSConn) SendPrepared(pm *WSPreparedMessage) error {
+	if pm == nil {
+		return errors.New("websocket: nil prepared message")
+	}
+	if wc.closed.Load() {
+		return ErrWSConnClosed
+	}
+	frame := pm.frameFor(wc)
+	if frame == nil {
+		return errWSPayloadTooLarge
+	}
+	return wc.write(frame)
+}
+
+// wsCloseFrameBody builds the payload of a Close frame and returns the code and
+// reason as they will be sent.
 //
-// A dialled connection additionally runs its OnClose callback exactly once, from
-// here or from the read pump, whichever notices first.
-func (wc *WSConn) Close(code uint16, reason string) {
-	if wc.closed.Swap(true) {
-		return // already closed
+// Zero and 1005 mean "no status": 1005 is reserved precisely so that it is never
+// sent (RFC 6455 §7.4.1), and the way to say nothing is an empty body. An invalid
+// code is replaced by 1002 rather than sent, and a reason that is not UTF-8 by a
+// fixed one, because the receiving side would fail the connection over either.
+// The reason is cut to what fits a control frame at a rune boundary.
+func wsCloseFrameBody(code uint16, reason string) (uint16, []byte, string) {
+	if code == 0 || code == WsCloseNoStatusRcvd {
+		return WsCloseNoStatusRcvd, nil, ""
 	}
 	if !validWSCloseCode(code) {
 		code = WsCloseProtocolError
@@ -433,10 +644,73 @@ func (wc *WSConn) Close(code uint16, reason string) {
 	payload := make([]byte, 2+len(reason))
 	binary.BigEndian.PutUint16(payload, code)
 	copy(payload[2:], reason)
+	return code, payload, reason
+}
+
+// Close starts the closing handshake: it sends a Close frame with code and reason.
+//
+// On an accepted connection the socket is then left open, so the peer can read the
+// frame and answer it, and is closed when the peer's Close frame arrives or after
+// WSOptions.CloseTimeout, whichever comes first. Closing the socket straight after
+// writing the frame — what this used to do — can reset the connection under a peer
+// that is still sending, and a reset can destroy a Close frame the peer has not read
+// yet, so it reports 1006 for what was a clean close.
+//
+// OnClose runs once, with the peer's code when it answered and otherwise the code
+// given here. Further sends are refused immediately. Close is idempotent and safe
+// from any goroutine, including a handler.
+//
+// A dialled connection closes its socket straight after the frame, as before.
+func (wc *WSConn) Close(code uint16, reason string) {
+	wc.closeWith(code, reason, false)
+}
+
+// closeNow is Close without the wait: frame out, socket closed. It is for a peer
+// that cannot be expected to answer — one that is not reading, or has been silent
+// past its idle timeout.
+func (wc *WSConn) closeNow(code uint16, reason string) {
+	wc.closeWith(code, reason, true)
+}
+
+func (wc *WSConn) closeWith(code uint16, reason string, immediate bool) {
+	if wc.closed.Swap(true) {
+		return // already closed
+	}
+	code, payload, reason := wsCloseFrameBody(code, reason)
+	if wc.state != nil {
+		// Recorded before the frame leaves, so whichever path later tells the
+		// handler the connection is gone reports what this call asked for.
+		wc.state.recordLocalClose(code, reason)
+	}
 	_ = wc.conn.AsyncWrite(wc.buildFrame(wsOpClose, payload), nil)
-	_ = wc.conn.Close()
+
+	if wc.state != nil && !immediate {
+		wc.state.beginClosing()
+	} else {
+		_ = wc.conn.Close()
+	}
 	if wc.clientState != nil {
 		wc.clientState.fireClose(code, reason)
+	}
+}
+
+// Terminate drops the connection without a closing handshake: no Close frame, the
+// socket closed at once. It is what is left for a peer that is gone, and it also
+// cuts short a Close that is still waiting for an answer. OnClose reports 1006 for
+// a connection that had not begun closing, and the code it was closing with for one
+// that had, as it does when the close timeout is what ends the wait.
+func (wc *WSConn) Terminate() {
+	first := !wc.closed.Swap(true)
+	if wc.state != nil {
+		if first {
+			wc.state.recordLocalClose(WsCloseAbnormalClosure, "terminated")
+		}
+		wc.state.s.terminateWS(wc.state)
+		return
+	}
+	_ = wc.conn.Close()
+	if first && wc.clientState != nil {
+		wc.clientState.fireClose(WsCloseAbnormalClosure, "terminated")
 	}
 }
 
@@ -452,9 +726,110 @@ func validWSCloseCode(code uint16) bool {
 	}
 }
 
-// RemoteAddr returns the remote address string.
+// RemoteAddr returns the peer's address. On an accepted connection it is the
+// address at the time of the upgrade, so it stays valid — and safe to read from any
+// goroutine — after the connection has closed, including in OnClose.
 func (wc *WSConn) RemoteAddr() string {
-	return wc.conn.RemoteAddr().String()
+	if wc.remote != "" {
+		return wc.remote
+	}
+	if wc.conn == nil {
+		return ""
+	}
+	if addr := wc.conn.RemoteAddr(); addr != nil {
+		return addr.String()
+	}
+	return ""
+}
+
+// ─── Prepared messages ───────────────────────────────────────────────────────
+
+// WSPreparedMessage is a message encoded once and sent to many connections.
+//
+// Encoding a frame is cheap for a short message and not for a large one, and
+// compressing it is not cheap at all; a broadcast to ten thousand clients that
+// does either per client does ten thousand times the work for one result. A
+// prepared message holds the frame, and — built on first use, once, under a lock —
+// its compressed form, and hands the same bytes to every connection that can take
+// them.
+//
+// That is possible because connections negotiate no_context_takeover (see
+// websocket_deflate.go): with a shared compression window every connection's frames
+// would differ. A dialled connection's frames must be masked per frame, so it
+// builds its own from the payload.
+//
+// Safe for concurrent use. Create one with [NewWSPreparedMessage].
+type WSPreparedMessage struct {
+	opcode byte
+	// plain is the complete unmasked, uncompressed frame; the payload is its tail.
+	plain []byte
+	hdr   int
+
+	mu       sync.Mutex
+	deflated []wsPreparedDeflate
+}
+
+// wsPreparedDeflate is the compressed frame for one compression level; frame is nil
+// when compressing did not make the message smaller.
+type wsPreparedDeflate struct {
+	level int
+	frame []byte
+}
+
+// NewWSPreparedMessage encodes a data message (WsOpText or WsOpBinary) for
+// repeated sending. The payload is copied.
+func NewWSPreparedMessage(opcode byte, payload []byte) (*WSPreparedMessage, error) {
+	switch opcode {
+	case wsOpText, wsOpBinary:
+	case wsOpPing, wsOpPong:
+		if len(payload) > wsMaxControlPayload {
+			return nil, errors.New("websocket: control payload exceeds 125 bytes")
+		}
+	default:
+		return nil, ErrWSBadOpcode
+	}
+	frame := buildWSFrameEx(opcode, payload, false, false)
+	if frame == nil {
+		return nil, errWSPayloadTooLarge
+	}
+	return &WSPreparedMessage{opcode: opcode, plain: frame, hdr: wsFrameHeaderSize(len(payload))}, nil
+}
+
+func (pm *WSPreparedMessage) payload() []byte { return pm.plain[pm.hdr:] }
+
+// frameFor picks the bytes to write to wc.
+func (pm *WSPreparedMessage) frameFor(wc *WSConn) []byte {
+	if wc.client {
+		// Masked per frame, so nothing is shareable.
+		if pm.opcode == wsOpText || pm.opcode == wsOpBinary {
+			return wc.buildDataFrame(pm.opcode, pm.payload())
+		}
+		return wc.buildFrame(pm.opcode, pm.payload())
+	}
+	if d := wc.deflate; d != nil && (pm.opcode == wsOpText || pm.opcode == wsOpBinary) &&
+		len(pm.payload()) > 0 && len(pm.payload()) >= d.threshold {
+		if frame := pm.deflatedFrame(d.level); frame != nil {
+			return frame
+		}
+	}
+	return pm.plain
+}
+
+// deflatedFrame returns the compressed frame for level, compressing on first use.
+func (pm *WSPreparedMessage) deflatedFrame(level int) []byte {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	for _, d := range pm.deflated {
+		if d.level == level {
+			return d.frame
+		}
+	}
+	var frame []byte
+	if out, err := wsDeflate(level, pm.payload()); err == nil && len(out) < len(pm.payload()) {
+		frame = buildWSFrameEx(pm.opcode, out, true, false)
+	}
+	pm.deflated = append(pm.deflated, wsPreparedDeflate{level: level, frame: frame})
+	return frame
 }
 
 // ─── WSHub ────────────────────────────────────────────────────────────────────
@@ -463,18 +838,28 @@ func (wc *WSConn) RemoteAddr() string {
 // It provides efficient broadcast and per-client targeting.
 //
 // Design:
-//   - sync.RWMutex with sharded map eliminates contention between Broadcast
-//     (read lock) and Register/Unregister (write lock).
-//   - Broadcast builds the frame once, then sends it to all clients concurrently
-//     using the worker pool if available — zero per-client allocations.
+//   - sync.RWMutex over a map: Broadcast takes the read lock only long enough to
+//     snapshot the targets, so it does not contend with Register/Unregister.
+//   - Broadcast builds the frame once — compressed once too, if any recipient
+//     negotiated compression — and queues it on every recipient's event loop.
+//     Queuing is what AsyncWrite does and it never waits for the peer, so a slow
+//     client cannot hold up the others and no goroutine or pool slot is spent per
+//     recipient.
 type WSHub struct {
 	mu      sync.RWMutex
 	clients map[*WSConn]struct{}
 	pool    *WorkerPool
 	count   atomic.Int64
+
+	// Topic subscriptions. Both maps are guarded by tmu and kept in step: topics is
+	// what Publish reads, byConn is what lets a closing connection leave all of its
+	// topics without a scan.
+	tmu    sync.RWMutex
+	topics map[string]map[*WSConn]struct{}
+	byConn map[*WSConn]map[string]struct{}
 }
 
-// newWSHub creates a hub. pool may be nil (Broadcast will use goroutines).
+// newWSHub creates a hub. pool may be nil.
 func newWSHub(pool *WorkerPool) *WSHub {
 	return &WSHub{
 		clients: make(map[*WSConn]struct{}, 64),
@@ -485,45 +870,69 @@ func newWSHub(pool *WorkerPool) *WSHub {
 // register adds wc to the hub.
 func (h *WSHub) register(wc *WSConn) {
 	h.mu.Lock()
-	h.clients[wc] = struct{}{}
-	h.count.Add(1)
+	if _, ok := h.clients[wc]; !ok {
+		h.clients[wc] = struct{}{}
+		h.count.Add(1)
+	}
 	h.mu.Unlock()
 }
 
-// unregister removes wc from the hub.
+// unregister removes wc from the hub, and from every topic it joined. It is
+// idempotent: the count only moves when wc was actually present, so a connection
+// reaching here by two routes cannot drive Count negative.
 func (h *WSHub) unregister(wc *WSConn) {
 	h.mu.Lock()
-	delete(h.clients, wc)
-	h.count.Add(-1)
+	if _, ok := h.clients[wc]; ok {
+		delete(h.clients, wc)
+		h.count.Add(-1)
+	}
 	h.mu.Unlock()
+	h.dropSubscriptions(wc)
+}
+
+// targets snapshots the open connections, minus skip and minus any keep rejects.
+func (h *WSHub) targets(skip *WSConn, keep func(*WSConn) bool) []*WSConn {
+	h.mu.RLock()
+	out := make([]*WSConn, 0, len(h.clients))
+	for wc := range h.clients {
+		if wc != skip && !wc.closed.Load() {
+			out = append(out, wc)
+		}
+	}
+	h.mu.RUnlock()
+
+	if keep != nil {
+		kept := out[:0]
+		for _, wc := range out {
+			if keep(wc) {
+				kept = append(kept, wc)
+			}
+		}
+		out = kept
+	}
+	return out
+}
+
+// sendAll queues pm on every connection and reports how many accepted it.
+func sendAll(conns []*WSConn, pm *WSPreparedMessage) int {
+	sent := 0
+	for _, wc := range conns {
+		if wc.SendPrepared(pm) == nil {
+			sent++
+		}
+	}
+	return sent
 }
 
 // Broadcast sends payload to every connected client.
 // The frame is encoded once; all clients receive the same byte slice.
 // Delivery is async: individual slow clients cannot block others.
 func (h *WSHub) Broadcast(opcode byte, payload []byte) {
-	frame := buildWSFrame(opcode, payload)
-
-	h.mu.RLock()
-	targets := make([]*WSConn, 0, len(h.clients))
-	for wc := range h.clients {
-		if !wc.closed.Load() {
-			targets = append(targets, wc)
-		}
+	pm, err := NewWSPreparedMessage(opcode, payload)
+	if err != nil {
+		return
 	}
-	h.mu.RUnlock()
-
-	for _, wc := range targets {
-		wc := wc
-		send := func() {
-			_ = wc.conn.AsyncWrite(frame, nil)
-		}
-		if h.pool != nil {
-			h.pool.Submit(send)
-		} else {
-			go send()
-		}
-	}
+	sendAll(h.targets(nil, nil), pm)
 }
 
 // BroadcastText is a convenience wrapper for text broadcast.
@@ -538,25 +947,50 @@ func (h *WSHub) BroadcastBinary(msg []byte) {
 
 // BroadcastExcept sends to all clients except the given one (e.g. echo-exclude).
 func (h *WSHub) BroadcastExcept(opcode byte, payload []byte, skip *WSConn) {
-	frame := buildWSFrame(opcode, payload)
+	pm, err := NewWSPreparedMessage(opcode, payload)
+	if err != nil {
+		return
+	}
+	sendAll(h.targets(skip, nil), pm)
+}
 
-	h.mu.RLock()
-	targets := make([]*WSConn, 0, len(h.clients))
-	for wc := range h.clients {
-		if wc != skip && !wc.closed.Load() {
-			targets = append(targets, wc)
+// BroadcastFilter sends to every client for which keep returns true. keep runs on
+// the calling goroutine, once per open connection.
+func (h *WSHub) BroadcastFilter(opcode byte, payload []byte, keep func(*WSConn) bool) {
+	pm, err := NewWSPreparedMessage(opcode, payload)
+	if err != nil {
+		return
+	}
+	sendAll(h.targets(nil, keep), pm)
+}
+
+// BroadcastPrepared sends an already-encoded message to every client and returns
+// how many accepted it.
+func (h *WSHub) BroadcastPrepared(pm *WSPreparedMessage) int {
+	if pm == nil {
+		return 0
+	}
+	return sendAll(h.targets(nil, nil), pm)
+}
+
+// Each calls fn for every open connection until fn returns false. It works on a
+// snapshot, so fn may send to, close or subscribe connections without deadlocking
+// against the hub, and a connection that closes meanwhile may still be visited.
+func (h *WSHub) Each(fn func(*WSConn) bool) {
+	for _, wc := range h.targets(nil, nil) {
+		if !fn(wc) {
+			return
 		}
 	}
-	h.mu.RUnlock()
+}
 
-	for _, wc := range targets {
-		wc := wc
-		send := func() { _ = wc.conn.AsyncWrite(frame, nil) }
-		if h.pool != nil {
-			h.pool.Submit(send)
-		} else {
-			go send()
-		}
+// Connections returns a snapshot of the open connections.
+func (h *WSHub) Connections() []*WSConn { return h.targets(nil, nil) }
+
+// CloseAll starts the closing handshake on every open connection.
+func (h *WSHub) CloseAll(code uint16, reason string) {
+	for _, wc := range h.targets(nil, nil) {
+		wc.Close(code, reason)
 	}
 }
 
@@ -565,17 +999,194 @@ func (h *WSHub) Count() int64 {
 	return h.count.Load()
 }
 
+// ─── Topics ──────────────────────────────────────────────────────────────────
+
+// Subscribe adds wc to topic, so [WSHub.Publish] to that topic reaches it. It
+// reports false for a connection that is closed or not in this hub. A connection
+// is removed from all of its topics when it closes, so nothing needs cleaning up.
+func (wc *WSConn) Subscribe(topic string) bool {
+	if wc.hub == nil {
+		return false
+	}
+	return wc.hub.subscribe(wc, topic)
+}
+
+// Unsubscribe removes wc from topic.
+func (wc *WSConn) Unsubscribe(topic string) {
+	if wc.hub != nil {
+		wc.hub.unsubscribe(wc, topic)
+	}
+}
+
+// Topics returns the topics wc is subscribed to, in no particular order.
+func (wc *WSConn) Topics() []string {
+	if wc.hub == nil {
+		return nil
+	}
+	return wc.hub.topicsOf(wc)
+}
+
+func (h *WSHub) subscribe(wc *WSConn, topic string) bool {
+	h.tmu.Lock()
+	defer h.tmu.Unlock()
+	// Checked under the lock: unregister marks the connection closed first and
+	// then takes this lock to drop its topics, so a subscribe that gets here after
+	// the drop sees closed and refuses, and one that got here before it is dropped.
+	if wc.closed.Load() {
+		return false
+	}
+	if h.topics == nil {
+		h.topics = make(map[string]map[*WSConn]struct{})
+		h.byConn = make(map[*WSConn]map[string]struct{})
+	}
+	subs := h.topics[topic]
+	if subs == nil {
+		subs = make(map[*WSConn]struct{})
+		h.topics[topic] = subs
+	}
+	subs[wc] = struct{}{}
+	mine := h.byConn[wc]
+	if mine == nil {
+		mine = make(map[string]struct{})
+		h.byConn[wc] = mine
+	}
+	mine[topic] = struct{}{}
+	return true
+}
+
+func (h *WSHub) unsubscribe(wc *WSConn, topic string) {
+	h.tmu.Lock()
+	defer h.tmu.Unlock()
+	h.leaveLocked(wc, topic)
+}
+
+// leaveLocked removes wc from one topic. tmu must be held.
+func (h *WSHub) leaveLocked(wc *WSConn, topic string) {
+	if subs := h.topics[topic]; subs != nil {
+		delete(subs, wc)
+		if len(subs) == 0 {
+			delete(h.topics, topic) // an emptied topic must not stay as a key forever
+		}
+	}
+	if mine := h.byConn[wc]; mine != nil {
+		delete(mine, topic)
+		if len(mine) == 0 {
+			delete(h.byConn, wc)
+		}
+	}
+}
+
+// dropSubscriptions removes wc from every topic it joined.
+func (h *WSHub) dropSubscriptions(wc *WSConn) {
+	h.tmu.Lock()
+	for topic := range h.byConn[wc] {
+		if subs := h.topics[topic]; subs != nil {
+			delete(subs, wc)
+			if len(subs) == 0 {
+				delete(h.topics, topic)
+			}
+		}
+	}
+	delete(h.byConn, wc)
+	h.tmu.Unlock()
+}
+
+func (h *WSHub) topicsOf(wc *WSConn) []string {
+	h.tmu.RLock()
+	defer h.tmu.RUnlock()
+	mine := h.byConn[wc]
+	out := make([]string, 0, len(mine))
+	for topic := range mine {
+		out = append(out, topic)
+	}
+	return out
+}
+
+// subscribers snapshots the open connections subscribed to topic.
+func (h *WSHub) subscribers(topic string, skip *WSConn) []*WSConn {
+	h.tmu.RLock()
+	subs := h.topics[topic]
+	out := make([]*WSConn, 0, len(subs))
+	for wc := range subs {
+		if wc != skip && !wc.closed.Load() {
+			out = append(out, wc)
+		}
+	}
+	h.tmu.RUnlock()
+	return out
+}
+
+// Publish sends a message to every connection subscribed to topic and returns how
+// many accepted it. Like Broadcast, the frame is encoded (and compressed) once.
+func (h *WSHub) Publish(topic string, opcode byte, payload []byte) int {
+	return h.PublishExcept(topic, opcode, payload, nil)
+}
+
+// PublishExcept is Publish without the sender, for the chat-room case where the
+// author is not sent their own message back.
+func (h *WSHub) PublishExcept(topic string, opcode byte, payload []byte, skip *WSConn) int {
+	pm, err := NewWSPreparedMessage(opcode, payload)
+	if err != nil {
+		return 0
+	}
+	return sendAll(h.subscribers(topic, skip), pm)
+}
+
+// PublishPrepared is Publish for an already-encoded message.
+func (h *WSHub) PublishPrepared(topic string, pm *WSPreparedMessage) int {
+	if pm == nil {
+		return 0
+	}
+	return sendAll(h.subscribers(topic, nil), pm)
+}
+
+// Subscribers returns how many open connections are subscribed to topic.
+func (h *WSHub) Subscribers(topic string) int {
+	h.tmu.RLock()
+	defer h.tmu.RUnlock()
+	return len(h.topics[topic])
+}
+
+// Topics returns every topic that has at least one subscriber.
+func (h *WSHub) Topics() []string {
+	h.tmu.RLock()
+	defer h.tmu.RUnlock()
+	out := make([]string, 0, len(h.topics))
+	for topic := range h.topics {
+		out = append(out, topic)
+	}
+	return out
+}
+
 // ─── WSHandler ────────────────────────────────────────────────────────────────
 
 // WSHandler is the user-facing interface for WebSocket event handling.
+//
+// Calls for one connection are made one at a time, in this order: OnConnect, then
+// every OnMessage in the order the peer sent them, then OnClose. A handler may also
+// implement [WSPingHandler] and [WSPongHandler] to see those control frames; they
+// arrive on the same ordered queue.
 type WSHandler interface {
 	// OnConnect is called once after the handshake completes.
 	OnConnect(conn *WSConn)
-	// OnMessage is called for each complete message (after defragmentation).
-	// opcode is wsOpText or wsOpBinary.
+	// OnMessage is called for each complete message (after defragmentation and
+	// decompression). opcode is WsOpText or WsOpBinary.
 	OnMessage(conn *WSConn, opcode byte, payload []byte)
 	// OnClose is called when the connection closes, with the close code and reason.
 	OnClose(conn *WSConn, code uint16, reason string)
+}
+
+// WSPingHandler is implemented by a handler that wants to see the peer's Ping
+// frames. The Pong reply is sent automatically and at once whether or not this is
+// implemented; this only reports that the ping happened.
+type WSPingHandler interface {
+	OnPing(conn *WSConn, payload []byte)
+}
+
+// WSPongHandler is implemented by a handler that wants to see the peer's Pong
+// frames — the answer to a [WSConn.Ping], or an unsolicited heartbeat.
+type WSPongHandler interface {
+	OnPong(conn *WSConn, payload []byte)
 }
 
 // WSHandlerFunc is a functional variant so users can inline handlers without
@@ -584,6 +1195,10 @@ type WSHandlerFunc struct {
 	Connect func(conn *WSConn)
 	Message func(conn *WSConn, opcode byte, payload []byte)
 	Close   func(conn *WSConn, code uint16, reason string)
+	// Ping and Pong are optional; leaving them nil costs nothing, because the
+	// frames are then not queued for the handler at all.
+	Ping func(conn *WSConn, payload []byte)
+	Pong func(conn *WSConn, payload []byte)
 }
 
 func (h *WSHandlerFunc) OnConnect(c *WSConn) {
@@ -601,5 +1216,19 @@ func (h *WSHandlerFunc) OnMessage(c *WSConn, op byte, p []byte) {
 func (h *WSHandlerFunc) OnClose(c *WSConn, code uint16, reason string) {
 	if h.Close != nil {
 		h.Close(c, code, reason)
+	}
+}
+
+// OnPing implements [WSPingHandler].
+func (h *WSHandlerFunc) OnPing(c *WSConn, p []byte) {
+	if h.Ping != nil {
+		h.Ping(c, p)
+	}
+}
+
+// OnPong implements [WSPongHandler].
+func (h *WSHandlerFunc) OnPong(c *WSConn, p []byte) {
+	if h.Pong != nil {
+		h.Pong(c, p)
 	}
 }

@@ -6,6 +6,92 @@ All changes made to the Breeze framework.
 
 ## [Unreleased]
 
+### WebSocket audit
+
+Reviewed the server, the dialler and the hub against RFC 6455 / RFC 7692 with a hand-written
+client that sends exactly the bytes each case needs (and against `gorilla/websocket` and
+`coder/websocket`). Defects first, then what was added.
+
+#### Fixed
+
+- **A fragmented message broke the connection.** After the last fragment of any fragmented
+  message the connection still believed a message was open, so the next data frame — any data
+  frame — failed it with `1002 new data frame during fragmentation`. The dialler had the reset;
+  the accepting side did not.
+- **The Close frame was never sent.** A peer's Close was echoed with `AsyncWrite` and the
+  connection closed by returning `gnetplus.Close`, which closes as soon as `OnTraffic` returns —
+  before the queued write runs. The same happened to every protocol-error close. Peers saw a bare
+  TCP drop and reported `1006` for a close they had asked for. Closes now go out through the write
+  queue and the socket is closed behind them.
+- **`Close()` closed the socket at once.** That can reset the connection under a peer that is still
+  sending and destroy the Close frame before it is read. The accepting side now follows RFC 6455
+  §7: send the frame, wait for the peer's Close (`WSOptions.CloseTimeout`, 5 s), then close, and
+  data received meanwhile is discarded.
+- **`OnClose` reported `1006` for a close the handler started.** It now reports the code passed to
+  `Close`, the peer's code if the peer closed first, and `1006` only when no Close frame was
+  involved.
+- **Text was never checked for UTF-8** (RFC 6455 §8.1). Invalid text now fails the connection
+  with `1007`; fragmented text is checked per fragment, so a fragment that can never become valid
+  fails at once. `WSOptions.AllowInvalidUTF8` / `WSClientConfig.AllowInvalidUTF8` turn it off.
+- **An oversized message was a protocol error.** It is `1009`, decided from the frame header
+  before the payload is read.
+- **`OnConnect` could run concurrently with `OnMessage`.** It ran inline in the upgrade handler
+  while a fast peer's first message was already being dispatched on another worker. It is now the
+  first event of the connection's ordered queue; whatever it sends follows the `101` on the wire.
+- **Frames after a violation were still delivered.** Everything after a failing frame in the same
+  read was parsed and dispatched. Nothing is delivered once the connection is failing.
+- **`Hub.Broadcast` submitted one pool task per client.** A full pool dropped deliveries
+  silently, a blocking pool could deadlock when the handlers calling `Broadcast` held every worker,
+  and each broadcast allocated per client. It now queues the shared frame directly: 1000
+  connections went from 710 µs / 1003 allocations to 26 µs / 3, 10 000 from 7.8 ms to 0.4 ms.
+- **`WSHub.unregister` was not idempotent**, so a connection reaching it twice drove `Count`
+  negative; `cleanupWS` could also remove the registry entry of a *different* connection that had
+  reused the descriptor number. Both are guarded.
+- **`WSConn.RemoteAddr()` raced with the connection closing and panicked in `OnClose`.** The address is
+  captured at the upgrade.
+- **The dialler** now validates incoming text as UTF-8 and Close payloads (it used to echo an invalid
+  Close back), answers a framing violation with a Close frame and `1002` / `1009` instead of
+  dropping the socket, joins repeated response headers, and refuses an extension it did not offer.
+- `Send` accepted any opcode, including a Close frame that left the connection half-closed or a
+  control frame over 125 bytes; it now returns `ErrWSBadOpcode`. `Close(0, …)` sent `1002`; it sends
+  an empty Close.
+
+#### Added
+
+- **`app.WebSocketWithOptions(path, handler, WSOptions{...})`** — `WebSocket` and
+  `WebSocketWithGuard` are unchanged and delegate to it. Options: `Guard`, `OnUpgrade`,
+  `CheckOrigin` / `AllowedOrigins` (cross-site WebSocket hijacking defence; `WSSameOrigin`),
+  `Subprotocols`, `MaxMessageSize`, `AllowInvalidUTF8`, `EnableCompression` /
+  `CompressionLevel` / `CompressionThreshold`, `PingInterval`, `IdleTimeout`, `CloseTimeout`,
+  `MaxBufferedAmount`.
+- **`permessage-deflate` (RFC 7692)** on the server and in `DialWS`, negotiated without context
+  takeover so no connection owns a compressor. Decompression is bounded by `MaxMessageSize` while
+  decoding (a few KB cannot become gigabytes) and runs on the pool, not on the event loop.
+- **Subprotocol negotiation** on the server (`Sec-WebSocket-Protocol`; `WSConn.Subprotocol()`).
+- **Server heartbeat:** `PingInterval` pings quiet connections; `IdleTimeout` closes silent ones.
+- **Slow-consumer protection:** `MaxBufferedAmount` closes a peer that stops reading
+  (`ErrWSSlowConsumer`, `WSConn.BufferedAmount()`).
+- **Rooms:** `WSConn.Subscribe/Unsubscribe/Topics`, `WSHub.Publish/PublishExcept/PublishPrepared/
+  Subscribers/Topics`; a closing connection leaves its topics by itself.
+- **`WSPreparedMessage`** (`NewWSPreparedMessage`, `WSConn.SendPrepared`, `WSHub.BroadcastPrepared`):
+  encode and compress once, send to many.
+- **`WSConn`:** `SendJSON`, `Terminate`, `IsClosed`, `ID`, `SetUserData` / `UserData`,
+  `BufferedAmount`; **`WSHub`:** `BroadcastFilter`, `Each`, `Connections`, `CloseAll`.
+- **`WSPingHandler` / `WSPongHandler`** (and `WSHandlerFunc.Ping` / `.Pong`): see the peer's control
+  frames, on the same ordered queue as messages.
+- Close codes `WsCloseMandatoryExtension` … `WsCloseBadGateway` (1010–1014); exported errors
+  `ErrWSConnClosed`, `ErrWSSlowConsumer`, `ErrWSBadOpcode`.
+- `docs/websocket.md` — the reference.
+
+#### Tests
+
+`websocket_conformance_test.go`, `websocket_deflate_test.go`, `websocket_options_test.go`,
+`websocket_hub_test.go`, `websocket_client_conformance_test.go` (over 250 cases, the Autobahn
+categories: framing, ping/pong, reserved bits, opcodes, fragmentation, UTF-8, closing, limits,
+compression), fuzz targets for the frame parser, the UTF-8 stream check and the deflate
+functions, and `websocket_bench_test.go`. All hermetic: plain loopback TCP, no external service,
+no platform-specific code. They pass under `-race`.
+
 ### diag and observability audit
 
 - **Fixed a memory leak in the observability collector.** A map from every parent signal id

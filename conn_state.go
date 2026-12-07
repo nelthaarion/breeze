@@ -109,6 +109,9 @@ func (s *Breeze) OnTick() (time.Duration, gnetplus.Action) {
 	now := time.Now().UnixNano()
 	coarseClock.Store(now)
 	s.sweepConns(now)
+	if s.wsCount.Load() != 0 {
+		s.sweepWS(now)
+	}
 	return s.tickInterval(), gnetplus.None
 }
 

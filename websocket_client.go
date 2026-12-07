@@ -67,6 +67,7 @@ package breeze
 
 import (
 	"bufio"
+	"compress/flate"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/tls"
@@ -111,6 +112,11 @@ var (
 	// authorisation problem to fix, while this is a peer sending something no
 	// conforming server sends, which is a peer to stop dialling.
 	ErrWSHandshakeTooLong = errors.New("websocket: handshake line too long")
+
+	// errWSProtocol marks a frame the peer sent that breaks the framing rules, as
+	// distinct from the socket failing. The read pump answers it with a Close frame
+	// and 1002, as RFC 6455 §7.1.7 requires, instead of dropping the connection.
+	errWSProtocol = errors.New("websocket: protocol error")
 )
 
 // ─── Configuration ────────────────────────────────────────────────────────────
@@ -167,6 +173,26 @@ type WSClientConfig struct {
 	// Answering is the default because a peer that pings to check liveness will
 	// otherwise drop a connection that is working.
 	DisableAutoPong bool
+
+	// EnableCompression offers permessage-deflate (RFC 7692) in the handshake. When
+	// the peer accepts, outgoing messages of at least CompressionThreshold bytes are
+	// compressed and incoming compressed messages are inflated. As on the server it
+	// is negotiated without context takeover in either direction, so a peer that
+	// accepts the extension without server_no_context_takeover fails the handshake.
+	EnableCompression bool
+
+	// CompressionLevel is a compress/flate level, -2 to 9; zero selects
+	// flate.DefaultCompression. Only used when compression was negotiated.
+	CompressionLevel int
+
+	// CompressionThreshold is the smallest message that is compressed, in bytes.
+	// Zero compresses every message that gets smaller.
+	CompressionThreshold int
+
+	// AllowInvalidUTF8 turns off the check that an incoming text message is valid
+	// UTF-8. RFC 6455 requires it, and fails the connection with 1007 when it does
+	// not hold, so the default is to perform it.
+	AllowInvalidUTF8 bool
 }
 
 // wsDefaultHandshakeTimeout is the dial and upgrade budget when none is given.
@@ -442,6 +468,17 @@ func DialWS(rawURL string, cfg WSClientConfig) (*WSConn, error) {
 		return nil, err
 	}
 
+	level := cfg.CompressionLevel
+	if level == 0 {
+		level = flate.DefaultCompression
+	}
+	if cfg.EnableCompression && !wsValidDeflateLevel(level) {
+		return nil, fmt.Errorf("websocket: CompressionLevel %d is not a compress/flate level (-2..9)", cfg.CompressionLevel)
+	}
+	if cfg.CompressionThreshold < 0 {
+		return nil, errors.New("websocket: CompressionThreshold must not be negative")
+	}
+
 	timeout := cfg.HandshakeTimeout
 	if timeout <= 0 {
 		timeout = wsDefaultHandshakeTimeout
@@ -461,7 +498,7 @@ func DialWS(rawURL string, cfg WSClientConfig) (*WSConn, error) {
 	}
 
 	br := bufio.NewReaderSize(nc, wsClientReadBuffer)
-	subprotocol, err := wsClientHandshake(nc, br, u, cfg)
+	hs, err := wsClientHandshake(nc, br, u, cfg)
 	if err != nil {
 		_ = nc.Close()
 		return nil, err
@@ -472,11 +509,15 @@ func DialWS(rawURL string, cfg WSClientConfig) (*WSConn, error) {
 		return nil, fmt.Errorf("websocket: clear handshake deadline: %w", err)
 	}
 
-	state := &wsClientState{subprotocol: subprotocol}
+	state := &wsClientState{subprotocol: hs.subprotocol}
 	wc := &WSConn{
 		conn:        &wsNetConn{nc: nc, writeTimeout: wsClientWriteTimeout},
 		client:      true,
+		id:          wsConnSeq.Add(1),
 		clientState: state,
+	}
+	if hs.deflate {
+		wc.deflate = &wsDeflateConfig{level: level, threshold: cfg.CompressionThreshold}
 	}
 
 	maxPayload := cfg.MaxPayload
@@ -488,6 +529,8 @@ func DialWS(rawURL string, cfg WSClientConfig) (*WSConn, error) {
 		br:         br,
 		maxPayload: maxPayload,
 		autoPong:   !cfg.DisableAutoPong,
+		allowRSV1:  hs.deflate,
+		checkUTF8:  !cfg.AllowInvalidUTF8,
 		recv:       make(chan wsMessage, wsRecvQueue),
 	}
 	return wc, nil
@@ -559,35 +602,44 @@ func dialWSSocket(addr, hostname string, secure bool, timeout time.Duration, tls
 
 // ─── Handshake ────────────────────────────────────────────────────────────────
 
+// wsClientHandshakeResult is what a successful opening handshake agreed.
+type wsClientHandshakeResult struct {
+	// subprotocol is the one the peer selected, "" when none was.
+	subprotocol string
+	// deflate is true when the peer accepted permessage-deflate.
+	deflate bool
+}
+
 // wsClientHandshake sends the upgrade request and validates the response.
-// It returns the negotiated subprotocol, which is "" when none was selected.
-func wsClientHandshake(nc net.Conn, br *bufio.Reader, u *url.URL, cfg WSClientConfig) (string, error) {
+func wsClientHandshake(nc net.Conn, br *bufio.Reader, u *url.URL, cfg WSClientConfig) (wsClientHandshakeResult, error) {
+	var res wsClientHandshakeResult
+
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return "", fmt.Errorf("websocket: handshake nonce: %w", err)
+		return res, fmt.Errorf("websocket: handshake nonce: %w", err)
 	}
 	key := base64.StdEncoding.EncodeToString(nonce[:])
 
 	req := buildWSUpgradeRequest(u, key, cfg)
 	if _, err := nc.Write(req); err != nil {
-		return "", fmt.Errorf("websocket: write handshake: %w", err)
+		return res, fmt.Errorf("websocket: write handshake: %w", err)
 	}
 
 	status, headers, err := readWSHandshakeResponse(br, cfg.MaxHandshakeLineLength)
 	if err != nil {
-		return "", err
+		return res, err
 	}
 	if status != 101 {
 		// The status is the useful part: 401 from an authenticating peer, 404 on
 		// the wrong path and 426 from a plain HTTP server are three different
 		// problems with three different fixes.
-		return "", fmt.Errorf("%w: peer answered %d", ErrWSHandshakeFailed, status)
+		return res, fmt.Errorf("%w: peer answered %d", ErrWSHandshakeFailed, status)
 	}
 	if !strings.EqualFold(headers["upgrade"], "websocket") {
-		return "", fmt.Errorf("%w: 101 without Upgrade: websocket", ErrWSHandshakeFailed)
+		return res, fmt.Errorf("%w: 101 without Upgrade: websocket", ErrWSHandshakeFailed)
 	}
 	if got := headers["sec-websocket-accept"]; got != wsAcceptKey(key) {
-		return "", ErrWSAcceptMismatch
+		return res, ErrWSAcceptMismatch
 	}
 
 	selected := headers["sec-websocket-protocol"]
@@ -595,9 +647,24 @@ func wsClientHandshake(nc net.Conn, br *bufio.Reader, u *url.URL, cfg WSClientCo
 		// A peer selecting a subprotocol that was never offered is not following
 		// §4.1, and continuing would mean speaking a protocol this side did not
 		// agree to.
-		return "", fmt.Errorf("%w: peer selected unoffered subprotocol %q", ErrWSHandshakeFailed, selected)
+		return res, fmt.Errorf("%w: peer selected unoffered subprotocol %q", ErrWSHandshakeFailed, selected)
 	}
-	return selected, nil
+	res.subprotocol = selected
+
+	// RFC 6455 §4.1: an extension in the answer that the request did not offer
+	// fails the connection, because the peer would be applying a transformation to
+	// frames this side cannot undo.
+	if ext := headers["sec-websocket-extensions"]; ext != "" {
+		if !cfg.EnableCompression {
+			return res, fmt.Errorf("%w: peer selected an extension that was not offered", ErrWSHandshakeFailed)
+		}
+		ok, err := wsClientAcceptDeflate(ext)
+		if err != nil {
+			return res, fmt.Errorf("%w: %v", ErrWSHandshakeFailed, err)
+		}
+		res.deflate = ok
+	}
+	return res, nil
 }
 
 // buildWSUpgradeRequest renders the GET request for the opening handshake.
@@ -626,6 +693,9 @@ func buildWSUpgradeRequest(u *url.URL, key string, cfg WSClientConfig) []byte {
 		b.WriteString(strings.Join(cfg.Subprotocols, ", "))
 		b.WriteString("\r\n")
 	}
+	if cfg.EnableCompression {
+		b.WriteString("Sec-WebSocket-Extensions: " + wsDeflateOffer + "\r\n")
+	}
 
 	for name, value := range cfg.Header {
 		if wsReservedHeader(name) {
@@ -649,7 +719,8 @@ func buildWSUpgradeRequest(u *url.URL, key string, cfg WSClientConfig) []byte {
 func wsReservedHeader(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "host", "upgrade", "connection",
-		"sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol":
+		"sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol",
+		"sec-websocket-extensions":
 		return true
 	}
 	return false
@@ -698,7 +769,13 @@ func readWSHandshakeResponse(br *bufio.Reader, maxLine int) (int, map[string]str
 		}
 		if colon := strings.IndexByte(line, ':'); colon > 0 {
 			name := strings.ToLower(strings.TrimSpace(line[:colon]))
-			headers[name] = strings.TrimSpace(line[colon+1:])
+			value := strings.TrimSpace(line[colon+1:])
+			if prev, dup := headers[name]; dup {
+				// A repeated header is a list (RFC 9110 §5.3). Keeping only the last
+				// would hide, for instance, a second Sec-WebSocket-Extensions line.
+				value = prev + ", " + value
+			}
+			headers[name] = value
 		}
 	}
 	// A peer that never sends the blank line would otherwise keep this loop
@@ -786,15 +863,23 @@ type wsClientReader struct {
 	maxPayload int
 	autoPong   bool
 
+	// allowRSV1 is true when permessage-deflate was negotiated, which is what makes
+	// RSV1 on a data frame legal. checkUTF8 is the RFC 6455 §8.1 check on text.
+	allowRSV1 bool
+	checkUTF8 bool
+
 	// started makes the pump idempotent. OnMessage, OnClose and Recv all want it
 	// running and any of them may be called first, or several times.
 	started sync.Once
 
-	// fragBuf accumulates continuation frames. Separate from WSConn.fragBuf,
-	// which the inbound engine owns; sharing it would mean two reassembly paths
-	// writing one buffer.
-	fragBuf []byte
-	fragOp  byte
+	// fragBuf accumulates continuation frames. Separate from the inbound engine's
+	// own reassembly state; sharing it would mean two reassembly paths writing one
+	// buffer. fragDeflate says the message being reassembled is compressed, and
+	// fragChecked how much of a text message has been checked for UTF-8.
+	fragBuf     []byte
+	fragOp      byte
+	fragDeflate bool
+	fragChecked int
 
 	// recv carries messages to Recv. Allocated up front rather than on first use:
 	// a channel created after the read pump had already exited would never be
@@ -841,6 +926,16 @@ func (r *wsClientReader) run() {
 				r.finish(WsCloseNormalClosure, "")
 				return
 			}
+			switch {
+			case errors.Is(err, errWSProtocol):
+				// A frame the peer was never allowed to send. §7.1.7: fail the
+				// connection with a Close frame, not a silent drop.
+				r.failProtocol()
+				return
+			case errors.Is(err, ErrFrameTooLarge):
+				r.fail(WsCloseMessageTooBig, "message too large")
+				return
+			}
 			break
 		}
 
@@ -853,23 +948,28 @@ func (r *wsClientReader) run() {
 			// Liveness answered. Nothing to deliver: a Pong is evidence the
 			// connection works, which the absence of an error already conveys.
 		case wsOpClose:
-			code, reason = parseClosePayload(frame.payload)
+			closeCode, closeReason, ok := wsParseClosePayload(frame.payload)
+			if !ok {
+				// An invalid code or reason is not echoed back as one.
+				r.fail(WsCloseProtocolError, "invalid close payload")
+				return
+			}
 			// Echo before closing, per §5.5.1: a peer waiting for the reply to
 			// its close frame otherwise sits until its own timeout.
 			if !r.wc.closed.Swap(true) {
 				_ = r.wc.sendControl(wsOpClose, frame.payload)
 				_ = r.wc.conn.Close()
 			}
-			r.finish(code, reason)
+			r.finish(closeCode, closeReason)
 			return
 		case wsOpText, wsOpBinary:
-			if !r.handleData(frame) {
-				r.failProtocol()
+			if failCode, failReason := r.handleData(frame); failCode != 0 {
+				r.fail(failCode, failReason)
 				return
 			}
 		case wsOpContinuation:
-			if !r.handleContinuation(frame) {
-				r.failProtocol()
+			if failCode, failReason := r.handleContinuation(frame); failCode != 0 {
+				r.fail(failCode, failReason)
 				return
 			}
 		default:
@@ -895,65 +995,105 @@ func (r *wsClientReader) finish(code uint16, reason string) {
 
 // failProtocol closes with 1002 after a framing violation.
 func (r *wsClientReader) failProtocol() {
-	if !r.wc.closed.Swap(true) {
-		var payload [2]byte
-		binary.BigEndian.PutUint16(payload[:], WsCloseProtocolError)
-		_ = r.wc.sendControl(wsOpClose, payload[:])
-		_ = r.wc.conn.Close()
-	}
-	r.finish(WsCloseProtocolError, "protocol error")
+	r.fail(WsCloseProtocolError, "protocol error")
 }
 
-// handleData starts or completes a data message. It reports false on a framing
-// violation — a new data frame arriving while a fragmented message is open.
-func (r *wsClientReader) handleData(frame *wsFrame) bool {
+// fail sends a Close frame with the given code, closes the socket, and tells the
+// application. The connection is failed rather than closed in the RFC 6455 §7.1.7
+// sense: nothing more is read from it.
+func (r *wsClientReader) fail(code uint16, reason string) {
+	if !r.wc.closed.Swap(true) {
+		_, payload, _ := wsCloseFrameBody(code, reason)
+		_ = r.wc.sendControl(wsOpClose, payload)
+		_ = r.wc.conn.Close()
+	}
+	r.finish(code, reason)
+}
+
+// handleData starts or completes a data message. It returns a close code and reason
+// when the frame must fail the connection — a new data frame while a fragmented
+// message is open, text that is not UTF-8, a compressed message that does not
+// inflate — and zero when the frame was accepted.
+func (r *wsClientReader) handleData(frame *wsFrame) (uint16, string) {
 	if r.fragOp != 0 {
 		// §5.4: fragments of one message must not be interleaved with another
 		// data frame. Continuing would silently splice two messages together.
 		frame.release()
-		return false
+		return WsCloseProtocolError, "new data frame during fragmentation"
 	}
-	if frame.fin {
-		opcode, payload := frame.opcode, frame.payload
-		frame.release()
-		r.deliver(opcode, payload)
-		return true
+	opcode, payload, compressed, fin := frame.opcode, frame.payload, frame.rsv1, frame.fin
+	frame.release() // resets the frame, so everything needed is read first
+	if fin {
+		return r.complete(opcode, payload, compressed, 0)
 	}
-	r.fragOp = frame.opcode
-	r.fragBuf = append(r.fragBuf[:0], frame.payload...)
-	frame.release()
-	return true
+	r.fragOp, r.fragDeflate, r.fragBuf, r.fragChecked = opcode, compressed, payload, 0
+	return r.checkFragUTF8()
 }
 
 // handleContinuation appends to the open message, completing it on FIN.
-func (r *wsClientReader) handleContinuation(frame *wsFrame) bool {
+func (r *wsClientReader) handleContinuation(frame *wsFrame) (uint16, string) {
 	if r.fragOp == 0 {
 		// A continuation with nothing to continue.
 		frame.release()
-		return false
+		return WsCloseProtocolError, "unexpected continuation"
 	}
 	if len(r.fragBuf)+len(frame.payload) > r.maxPayload {
 		// The per-frame limit is checked in readFrame; this is the reassembled
 		// total, which is the number an attacker actually controls by sending
 		// many small fragments.
 		frame.release()
-		return false
+		return WsCloseMessageTooBig, "message too large"
 	}
 	r.fragBuf = append(r.fragBuf, frame.payload...)
 	fin := frame.fin
 	frame.release()
 	if !fin {
-		return true
+		return r.checkFragUTF8()
 	}
-	// Copied out: fragBuf is reused for the next message, and the callback may
-	// keep what it is given for as long as it likes.
-	payload := make([]byte, len(r.fragBuf))
-	copy(payload, r.fragBuf)
-	opcode := r.fragOp
-	r.fragBuf = r.fragBuf[:0]
-	r.fragOp = 0
+	// Handed over, not copied: the buffer is private to this message and the next
+	// one starts from nothing, so the callback may keep what it is given for as
+	// long as it likes.
+	payload, opcode, compressed, checked := r.fragBuf, r.fragOp, r.fragDeflate, r.fragChecked
+	r.fragBuf, r.fragOp, r.fragDeflate, r.fragChecked = nil, 0, false, 0
+	return r.complete(opcode, payload, compressed, checked)
+}
+
+// complete finishes a data message: inflates it if it arrived compressed, checks
+// text for UTF-8, and delivers it. checked is how much of an uncompressed text
+// payload was already validated as it arrived.
+func (r *wsClientReader) complete(opcode byte, payload []byte, compressed bool, checked int) (uint16, string) {
+	if compressed {
+		out, err := wsInflate(payload, r.maxPayload)
+		if err != nil {
+			if errors.Is(err, errWSInflateTooLarge) {
+				return WsCloseMessageTooBig, "message too large"
+			}
+			return WsCloseInvalidFramePayloadData, "invalid compressed data"
+		}
+		payload, checked = out, 0
+	}
+	if opcode == wsOpText && r.checkUTF8 {
+		if _, ok := wsUTF8Advance(payload[checked:], true); !ok {
+			return WsCloseInvalidFramePayloadData, "invalid UTF-8"
+		}
+	}
 	r.deliver(opcode, payload)
-	return true
+	return 0, ""
+}
+
+// checkFragUTF8 validates what has arrived of a fragmented text message since the
+// last call, so a fragment that can never become valid fails the connection at
+// once. An incomplete trailing rune waits for the next fragment.
+func (r *wsClientReader) checkFragUTF8() (uint16, string) {
+	if r.fragOp != wsOpText || r.fragDeflate || !r.checkUTF8 {
+		return 0, ""
+	}
+	n, ok := wsUTF8Advance(r.fragBuf[r.fragChecked:], false)
+	if !ok {
+		return WsCloseInvalidFramePayloadData, "invalid UTF-8"
+	}
+	r.fragChecked += n
+	return 0, ""
 }
 
 // deliver hands one complete message to whichever consumer is in use.
@@ -987,19 +1127,22 @@ func (r *wsClientReader) readFrame() (*wsFrame, error) {
 	if _, err := io.ReadFull(r.br, head[:]); err != nil {
 		return nil, err
 	}
-	if head[0]&0x70 != 0 {
-		// RSV bits set with no extension negotiated (§5.2).
-		return nil, errors.New("websocket: reserved bits set")
-	}
 	fin := head[0]&0x80 != 0
 	opcode := head[0] & 0x0F
+	rsv1 := head[0]&0x40 != 0
+	// RSV2 and RSV3 are never negotiated, and RSV1 means "compressed" only on the
+	// first frame of a data message, and only if permessage-deflate was agreed
+	// (§5.2, RFC 7692 §6).
+	if head[0]&0x30 != 0 || (rsv1 && (!r.allowRSV1 || (opcode != wsOpText && opcode != wsOpBinary))) {
+		return nil, fmt.Errorf("%w: reserved bits set", errWSProtocol)
+	}
 	masked := head[1]&0x80 != 0
 	length := uint64(head[1] & 0x7F)
 
 	if opcode >= wsOpClose {
 		// §5.5: control frames carry at most 125 bytes and are never fragmented.
 		if length > wsMaxControlPayload || !fin {
-			return nil, errors.New("websocket: malformed control frame")
+			return nil, fmt.Errorf("%w: malformed control frame", errWSProtocol)
 		}
 	}
 
@@ -1045,6 +1188,7 @@ func (r *wsClientReader) readFrame() (*wsFrame, error) {
 	f := wsFramePool.Get().(*wsFrame)
 	f.opcode = opcode
 	f.fin = fin
+	f.rsv1 = rsv1
 	f.payload = payload
 	return f, nil
 }
@@ -1121,7 +1265,7 @@ func (wc *WSConn) Ping(payload []byte) error {
 			len(payload), wsMaxControlPayload)
 	}
 	if wc.closed.Load() {
-		return errors.New("websocket: connection closed")
+		return ErrWSConnClosed
 	}
 	return wc.sendControl(wsOpPing, payload)
 }
@@ -1134,7 +1278,7 @@ func (wc *WSConn) Pong(payload []byte) error {
 			len(payload), wsMaxControlPayload)
 	}
 	if wc.closed.Load() {
-		return errors.New("websocket: connection closed")
+		return ErrWSConnClosed
 	}
 	return wc.sendControl(wsOpPong, payload)
 }
@@ -1146,15 +1290,16 @@ func (wc *WSConn) sendControl(opcode byte, payload []byte) error {
 	if frame == nil {
 		return errors.New("websocket: could not encode control frame")
 	}
-	return wc.conn.AsyncWrite(frame, nil)
+	return wc.write(frame)
 }
 
-// Subprotocol returns the subprotocol the peer selected during the handshake, or
-// "" if none was negotiated. Empty for an accepted connection, whose upgrade path
-// does not negotiate one.
+// Subprotocol returns the subprotocol negotiated during the handshake, or "" if
+// none was. On a dialled connection it is the one the peer selected from
+// WSClientConfig.Subprotocols; on an accepted one, the one this endpoint selected
+// from WSOptions.Subprotocols.
 func (wc *WSConn) Subprotocol() string {
 	if wc.clientState == nil {
-		return ""
+		return wc.subprotocol
 	}
 	return wc.clientState.subprotocol
 }

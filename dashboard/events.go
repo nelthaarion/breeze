@@ -1,7 +1,10 @@
 package dashboard
 
 import (
+	"bytes"
+	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -147,6 +150,23 @@ func (c *Collector) attachEvents(bus *events.Bus, payload bool) func() {
 		return nil
 	}).Named("dashboard.query-stream")
 
+	// Requests and panics published by the logging and recovery middlewares. Both
+	// publish only when the application hands them a bus (LoggingOptions.Events,
+	// RecoveryOptions.Events), so on a bus nobody publishes to these listeners never
+	// run. They file each event on the Logs tab it belongs to, which is what lets an
+	// application stop wrapping the logger's Output writer to feed the http tab: that
+	// wrapper receives text, and in buffered mode a whole batch of lines in one write.
+	events.Name[events.RequestFinished](bus, "http.request.finished")
+	events.Name[events.RequestPanicked](bus, "http.request.panicked")
+	requestSub := events.OnBus(bus, events.RequestFinished{}, func(_ *events.Context, ev events.RequestFinished) error {
+		c.PushLog("http", requestLogLine(ev), "http")
+		return nil
+	}).Named("dashboard.request-log")
+	panicSub := events.OnBus(bus, events.RequestPanicked{}, func(_ *events.Context, ev events.RequestPanicked) error {
+		c.pushLines("panic", panicLogLine(ev), "recovery")
+		return nil
+	}).Named("dashboard.panic-log")
+
 	// Bridge the collector's live stream onto the dashboard hub. The
 	// forwarding goroutine is what makes the Events page live rather than
 	// poll-only; it exits when the stream closes.
@@ -161,6 +181,8 @@ func (c *Collector) attachEvents(bus *events.Bus, payload bool) func() {
 			detachBus()
 			detachLive()
 			querySub.Unsubscribe()
+			requestSub.Unsubscribe()
+			panicSub.Unsubscribe()
 			stopStream()
 			col.Close()
 
@@ -213,6 +235,77 @@ func (c *Collector) maskEventRow(row *eventRow) {
 	for i := range row.Spans {
 		row.Spans[i].Error = c.maskText(row.Spans[i].Error)
 	}
+}
+
+// requestLogLine renders a finished request for the Logs page's http tab. It keeps the
+// "METHOD path -> status (duration)" shape the logging middleware writes, so the page
+// shows the same line whichever way it arrived, and appends what the event knows and
+// the text line does not.
+func requestLogLine(ev events.RequestFinished) string {
+	var b strings.Builder
+	b.Grow(48 + len(ev.Path) + len(ev.Route) + len(ev.RequestID))
+	b.WriteString(ev.Method)
+	b.WriteByte(' ')
+	b.WriteString(ev.Path)
+	b.WriteString(" -> ")
+	b.WriteString(strconv.Itoa(ev.Status))
+	b.WriteString(" (")
+	b.WriteString(ev.Duration.String())
+	b.WriteByte(')')
+	if ev.Route != "" && ev.Route != ev.Path {
+		b.WriteString(" route=")
+		b.WriteString(ev.Route)
+	}
+	if ev.BytesWritten > 0 {
+		b.WriteString(" bytes=")
+		b.WriteString(strconv.FormatInt(ev.BytesWritten, 10))
+	}
+	if ev.RequestID != "" {
+		b.WriteString(" id=")
+		b.WriteString(ev.RequestID)
+	}
+	return b.String()
+}
+
+// pushLines is PushLog for a message that spans several lines. PushLog masks with
+// strings.Fields, which folds every newline into a space, and a stack trace folded onto
+// one line is unreadable; masking each line separately keeps the secrets out and the
+// frames apart.
+func (c *Collector) pushLines(level, message, source string) {
+	keys := c.keysForMasking()
+	lines := strings.Split(message, "\n")
+	for i, line := range lines {
+		lines[i] = maskLineWith(keys, line)
+	}
+	c.RecordLog(level, LogEntry{Time: now(), Message: strings.Join(lines, "\n"), Source: source})
+}
+
+// panicStackLogMax bounds the stack text kept on the panic tab. The top of a stack is
+// the part that explains the panic; a deep one would otherwise fill the ring buffer's
+// memory with the same frames repeated.
+const panicStackLogMax = 4 << 10
+
+// panicLogLine renders a recovered panic for the Logs page's panic tab: what was
+// requested, the value that was panicked with, and the top of the stack.
+func panicLogLine(ev events.RequestPanicked) string {
+	var b strings.Builder
+	b.WriteString(ev.Method)
+	b.WriteByte(' ')
+	b.WriteString(ev.Path)
+	b.WriteString(": panic: ")
+	fmt.Fprint(&b, ev.Value)
+	if len(ev.Stack) > 0 {
+		stack := ev.Stack
+		if len(stack) > panicStackLogMax {
+			stack = stack[:panicStackLogMax]
+			if i := bytes.LastIndexByte(stack, '\n'); i > 0 {
+				stack = stack[:i] // end on a whole line
+			}
+		}
+		b.WriteByte('\n')
+		b.Write(bytes.TrimRight(stack, "\n"))
+	}
+	return b.String()
 }
 
 // forwardEventSignals pumps signals from the observability stream into the

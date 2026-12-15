@@ -1,6 +1,10 @@
 package oauth2
 
-import "github.com/nelthaarion/breeze/v2"
+import (
+	"net/url"
+
+	"github.com/nelthaarion/breeze/v2"
+)
 
 // Login returns a handler that begins the OAuth2 authorization-code flow:
 //
@@ -41,6 +45,7 @@ func Login(cfg Config) breeze.HandlerFunc {
 		// begun. A login started with no callback later is the signature of a
 		// redirect-URL mismatch — see the oauth2 diagnostic probe.
 		counts.loginsStarted.Add(1)
+		publishStarted(c)
 
 		return nil
 	}
@@ -49,12 +54,29 @@ func Login(cfg Config) breeze.HandlerFunc {
 // isLocalRedirect reports whether p is a safe same-site path ("/foo"). It
 // rejects absolute URLs and protocol-relative URLs ("//evil.com") to prevent
 // open-redirect abuse.
+//
+// A browser does not parse a Location value the way a string comparison would. It
+// treats a backslash as a slash, so "/\evil.com" is "//evil.com"; and it strips tab,
+// carriage return and line feed from a URL before parsing it, so "/\t/evil.com" is
+// too. Both begin with a single "/" followed by something that is not "/", which is
+// all the original check looked at. No same-site path has a use for a backslash or a
+// control character (a space is not valid in a raw path either), so any of them,
+// anywhere in the value, refuses it.
 func isLocalRedirect(p string) bool {
 	if len(p) < 1 || p[0] != '/' {
 		return false
 	}
+	for i := 0; i < len(p); i++ {
+		if c := p[i]; c <= ' ' || c == 0x7f || c == '\\' {
+			return false
+		}
+	}
 	if len(p) >= 2 && p[1] == '/' {
 		return false // protocol-relative //host
 	}
-	return true
+	// What is left should parse as a path and nothing more. This cannot disagree with
+	// the checks above on a value they accepted, but it is the check that keeps the
+	// function honest if they are ever loosened.
+	u, err := url.Parse(p)
+	return err == nil && u.Scheme == "" && u.Host == "" && u.User == nil
 }

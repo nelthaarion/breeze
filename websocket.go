@@ -335,11 +335,19 @@ func buildWSFrameEx(opcode byte, payload []byte, rsv1, mask bool) []byte {
 		maskBit = 0x80
 	}
 
-	if payLen > math.MaxInt-headerSize {
+	// The frame is the header plus the payload. The sum is taken in 64 bits and then
+	// checked against the platform's int range, so a payload too large to frame is
+	// refused here (a nil frame, which a send reports as an error) instead of
+	// wrapping the size negative and panicking inside make. That can only happen on a
+	// 32-bit platform, where a payload within a few bytes of 2 GiB would otherwise
+	// overflow an int sum; on a 64-bit one no payload a process can hold gets near
+	// the limit, and the check costs one comparison.
+	total := int64(headerSize) + int64(payLen)
+	if total > math.MaxInt {
 		return nil
 	}
 
-	frame := make([]byte, headerSize+payLen)
+	frame := make([]byte, int(total))
 	frame[0] = 0x80 | opcode // FIN=1
 	if rsv1 {
 		frame[0] |= 0x40

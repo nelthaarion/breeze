@@ -138,8 +138,13 @@ func registerSecurity() {
 	router.Use(middleware.DefaultSecurityMiddleware())
 }`
 				} else {
+					// DefaultSecurityMiddlewareWith, not SecurityMiddleware: the helpers each
+					// set one header, so several cannot be arguments of a function that
+					// takes one SecurityOptions, and on their own they would drop every
+					// header they do not name. Merged onto the defaults they change only
+					// the headers the flags asked for.
 					body = fmt.Sprintf(`func setupSecurity(app *breeze.Breeze, router *breeze.Router) {
-	router.Use(middleware.SecurityMiddleware(
+	router.Use(middleware.DefaultSecurityMiddlewareWith(
 		%s,
 	))
 }`, strings.Join(builders, ",\n\t\t"))

@@ -1,6 +1,7 @@
 package oauth2
 
 import (
+	"crypto/subtle"
 	"time"
 
 	"github.com/nelthaarion/go-json-plus"
@@ -77,10 +78,49 @@ func idTokenNonce(idToken string) (string, error) {
 	return nonce, nil
 }
 
-// encodeCookieSession serializes the User+Token for SessionModeCookie. The blob
-// is signed by the caller (signedValue) so it is tamper-proof; it is not
-// encrypted, so it must not carry secrets beyond the OAuth tokens the app
-// already trusts the client to hold.
+// verifyIDToken checks the claims OpenID Connect Core §3.1.3.7 requires of an id_token
+// that was received directly from the token endpoint: the nonce is the one this flow
+// issued, the audience includes this application's client id, and the token has not
+// expired. (Direct receipt over TLS is what allows skipping the signature check; it does
+// not allow skipping these.)
+//
+// Without the audience check, an id_token the provider issued to some other application
+// — one a malicious app obtained from the same user and replays here — would pass.
+//
+// The issuer is not checked: it differs per provider and per tenant, and the TLS
+// connection to the token endpoint is what authenticates it.
+func verifyIDToken(idToken, wantNonce, clientID string, skew time.Duration, now time.Time) error {
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(idToken, claims); err != nil {
+		return ErrIDTokenInvalid
+	}
+	nonce, _ := claims["nonce"].(string)
+	if nonce == "" || subtle.ConstantTimeCompare([]byte(nonce), []byte(wantNonce)) != 1 {
+		return ErrNonceMismatch
+	}
+	aud, err := claims.GetAudience()
+	if err != nil || !audienceIncludes(aud, clientID) {
+		return ErrIDTokenInvalid
+	}
+	exp, err := claims.GetExpirationTime()
+	if err != nil || exp == nil || !exp.Time.Add(skew).After(now) {
+		return ErrIDTokenInvalid
+	}
+	return nil
+}
+
+func audienceIncludes(aud []string, clientID string) bool {
+	for _, a := range aud {
+		if a == clientID {
+			return true
+		}
+	}
+	return false
+}
+
+// encodeCookieSession serializes the User+Token for SessionModeCookie. The caller
+// seals the blob with AES-GCM (sealSession) before it reaches the cookie, so it is
+// both tamper-proof and unreadable to the browser and anything between.
 func encodeCookieSession(user *User, tok *Token, ttl time.Duration) (string, error) {
 	blob := struct {
 		User  *User  `json:"user"`

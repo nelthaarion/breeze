@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nelthaarion/go-json-plus"
 )
@@ -65,6 +66,11 @@ type I18n struct {
 	def      string
 	fallback bool
 	devMode  bool
+
+	// gen counts loads of the locale files. It lets something that caches an answer
+	// derived from the loaded locales (the locale middleware memoises Accept-Language
+	// negotiation) notice that the files were reloaded and the answer may have changed.
+	gen atomic.Uint64
 }
 
 // NewI18n loads all <locale>.json files from cfg.Dir and returns the bundle.
@@ -127,8 +133,14 @@ func (i *I18n) Reload() error {
 	i.mu.Lock()
 	i.locales = locales
 	i.mu.Unlock()
+	i.gen.Add(1)
 	return nil
 }
+
+// Generation returns how many times the locale files have been loaded: 1 after
+// NewI18n, one more for every Reload that succeeds. A value derived from the set of
+// loaded locales is stale once Generation has changed since it was computed.
+func (i *I18n) Generation() uint64 { return i.gen.Load() }
 
 // flattenLocale walks a nested locale tree and writes "dotted.key" → value
 // entries into out. Non-string leaves are stringified with fmt.Sprint.

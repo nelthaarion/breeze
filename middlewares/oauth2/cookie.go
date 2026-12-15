@@ -120,17 +120,21 @@ func setCookie(ctx *breeze.Context, o cookieOptions) {
 
 // readCookie extracts a cookie value from the request's Cookie header. Breeze
 // lowercases request header keys (see request.go), so we read "cookie".
+//
+// It scans the header in place. The strings.Split it replaced allocated a slice on every
+// request that carried a Cookie header, and every authenticated request reads this.
 func readCookie(ctx *breeze.Context, name string) (string, bool) {
 	header := ctx.Req.Header["cookie"]
-	if header == "" {
-		return "", false
-	}
-	for _, part := range strings.Split(header, ";") {
+	for len(header) > 0 {
+		var part string
+		if i := strings.IndexByte(header, ';'); i >= 0 {
+			part, header = header[:i], header[i+1:]
+		} else {
+			part, header = header, ""
+		}
 		part = strings.TrimSpace(part)
-		if eq := strings.IndexByte(part, '='); eq > 0 {
-			if part[:eq] == name {
-				return part[eq+1:], true
-			}
+		if eq := strings.IndexByte(part, '='); eq > 0 && part[:eq] == name {
+			return part[eq+1:], true
 		}
 	}
 	return "", false

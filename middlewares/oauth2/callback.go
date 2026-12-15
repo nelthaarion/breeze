@@ -2,6 +2,7 @@ package oauth2
 
 import (
 	"crypto/subtle"
+	"time"
 
 	"github.com/nelthaarion/breeze/v2"
 )
@@ -64,12 +65,12 @@ func Callback(cfg Config) breeze.HandlerFunc {
 			return nil
 		}
 
-		// (3b) If the provider returned an id_token, verify its nonce claim
-		// matches the one we issued for this flow (ID token replay protection).
+		// (3b) If the provider returned an id_token, verify its nonce matches the one
+		// we issued for this flow (replay protection), that it was issued to this
+		// application (audience) and that it has not expired.
 		if tok.IDToken != "" {
-			nonce, err := idTokenNonce(tok.IDToken)
-			if err != nil || subtle.ConstantTimeCompare([]byte(nonce), []byte(fs.Nonce)) != 1 {
-				counts.failCallback(ctx, c, 401, ErrNonceMismatch)
+			if err := verifyIDToken(tok.IDToken, fs.Nonce, c.ClientID, c.ClockSkew, time.Now()); err != nil {
+				counts.failCallback(ctx, c, 401, err)
 				return nil
 			}
 		}
@@ -96,6 +97,7 @@ func Callback(cfg Config) breeze.HandlerFunc {
 		redirect(ctx, dest)
 
 		counts.callbacksOK.Add(1)
+		publishSucceeded(c, user)
 		return nil
 	}
 }

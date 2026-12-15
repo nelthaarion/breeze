@@ -23,6 +23,7 @@ package mcp
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"regexp"
@@ -1159,9 +1160,21 @@ func indexByName(list []any) (map[string]any, bool) {
 	return out, true
 }
 
+// sumHint is a capacity hint for a container that will hold up to a+b elements. The sum
+// is taken in 64 bits and clamped to the int range, so two lengths can never wrap it
+// into a negative size.
+func sumHint(a, b int) int {
+	total := int64(a) + int64(b)
+	if total > math.MaxInt {
+		return math.MaxInt
+	}
+	return int(total)
+}
+
 func unionKeys[V any](a, b map[string]V) []string {
-	seen := make(map[string]bool, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
+	hint := sumHint(len(a), len(b))
+	seen := make(map[string]bool, hint)
+	out := make([]string, 0, hint)
 	for _, m := range []map[string]V{a, b} {
 		for key := range m {
 			if seen[key] {

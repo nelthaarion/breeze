@@ -6,6 +6,65 @@ All changes made to the Breeze framework.
 
 ## [Unreleased]
 
+### Middleware audit: logger, recovery, security, CORS, compression, locale, JWT, OAuth2
+
+CI findings first, then the middleware review.
+
+#### CI
+
+- **gitleaks** flagged the RFC 6455 sample `Sec-WebSocket-Key` (`dGhlIHNhbXBsZSBub25jZQ==`) in the
+  WebSocket tests as a `generic-api-key`. It is the nonce printed in the RFC, so it is public by
+  definition. `.gitleaks.toml` keeps the default ruleset and allowlists that one value.
+- **CodeQL `go/weak-sensitive-data-hashing`**: credential comparisons hashed the secret with bare
+  SHA-256 to compare fixed-size digests (`fleet/aggregator` `secureEqual`, the fleet basic-auth check,
+  `internal/authguard.Equal`). They now share one keyed double-HMAC comparison
+  (`authguard.Equal`, and `authguard.Secret` for a configured credential digested once). Same
+  length-hiding property, no unkeyed hash of a password, no allocation once warm.
+- **CodeQL `go/allocation-size-overflow`**: `websocket.go` computed the frame size in `int` after a
+  guard CodeQL does not recognise; it is now summed in 64 bits and range-checked
+  (`internal/mcp` `unionKeys` capacity hints likewise).
+
+#### Fixed
+
+- **`oauth2` open redirect.** `isLocalRedirect` accepted `/\evil.com` and `/<TAB>/evil.com`, which
+  browsers read as `//evil.com`. Any backslash or control character is now refused.
+- **`oauth2` id_token** was checked for its nonce only. The audience must now include the client id
+  and the token must not have expired (OIDC Core §3.1.3.7).
+- **`oauth2` refresh** asked the provider once per concurrent request; a provider that rotates
+  refresh tokens answers the second use with `invalid_grant` or revokes the session. One request
+  refreshes, the rest share its answer, and requests carrying the replaced token within 10 s get the
+  same answer.
+- **Security headers**: `Permissions-Policy` was written in Feature-Policy syntax, which browsers
+  ignore; `X-XSS-Protection` is now `0`; `Expect-CT` is no longer a default. The `With*` helpers
+  never merged with the defaults and the generator emitted code that did not compile with more than
+  one of them: `DefaultSecurityMiddlewareWith` and `SecurityOptions.Merge` exist now.
+- **CORS** sent `Allow-Methods`/`-Headers`/`Max-Age` on every response (about a third of a small API
+  response's header bytes); they are now on preflight answers only. A list of origins now costs the
+  same as one (headers rendered at construction). Added `https://*.example.com` entries and
+  `AllowOriginFunc`.
+- **Compression** compressed already-compressed content types, `206` and `no-transform` responses,
+  and bodies it made larger; chose brotli over a gzip the client ranked higher; sent raw DEFLATE
+  under `Content-Encoding: deflate` (the zlib format is required). Added `Skip` and compression levels.
+- **Locale** added no `Vary`, overwrote a handler's `Content-Language`, and allocated on every
+  request that carried a `Cookie` or an `Accept-Language`.
+- **JWT** sent no `WWW-Authenticate`; lost every refresh-token claim but `user_id` and `role` on
+  refresh and exposed the refresh token's own claims to the handler; supported only HMAC keys. Added `AccessKey`/`Keyfunc` (RS256, ES256, EdDSA), `Issuer`, `Audience`,
+  `Leeway`, `RoleClaim` (strings or arrays), lookup helpers and sentinel errors.
+- **Recovery** could leave a handler's `Cache-Control: public` on its 500.
+- The `logging` probe told people to call `middleware.LoggerMiddleware()`, which does not exist.
+
+#### Added
+
+- **Logger**: `LoggingMiddlewareWith` gained `Format` (`LogJSON`), `SkipPaths`/`Skip`, and
+  `Events`/`Router` to publish `events.RequestFinished`; `io.Discard` turns line output off. A
+  buffered logger flushes on `events.ApplicationStopping`. Buffered cost fell from about 195 ns to
+  about 120 ns per request with no allocations. `Collector.AttachEvents` files `RequestFinished` on
+  the dashboard's `http` log tab and `RequestPanicked` on its `panic` tab.
+- **Recovery**: `RecoveryMiddlewareWith` (`Output`, `Events`, `Handler`).
+- `events.HasAudience` / `HasAudienceBus`; `I18n.Generation`; `GenerateJWTWithKey`.
+- Events published by the middlewares themselves, all opt-in through an `Events` bus field:
+  `RequestFinished`, `RequestPanicked`, `AuthenticationFailed`, and the four `OAuth*`/`TokenRefreshed`.
+
 ### WebSocket audit
 
 Reviewed the server, the dialler and the hub against RFC 6455 / RFC 7692 with a hand-written

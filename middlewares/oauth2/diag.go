@@ -141,6 +141,7 @@ func (fc *flowCounts) failCallback(ctx *breeze.Context, cfg *Config, status int,
 		reason := err.Error()
 		fc.lastFailureReason.Store(&reason)
 	}
+	publishFailed(cfg, err)
 	fail(ctx, cfg, status, err)
 }
 

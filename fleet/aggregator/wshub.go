@@ -1,8 +1,6 @@
 package aggregator
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -13,6 +11,7 @@ import (
 	"github.com/nelthaarion/breeze/v2"
 	"github.com/nelthaarion/breeze/v2/fleet"
 	"github.com/nelthaarion/breeze/v2/fleet/transport/eventtransport"
+	"github.com/nelthaarion/breeze/v2/internal/authguard"
 )
 
 const wsSnapshotInterval = 2 * time.Second
@@ -219,12 +218,11 @@ func (h *wsHub) authenticate(client *fleetWSClient, env wsEnvelope) bool {
 	return true
 }
 
-// secureEqual compares two secrets in constant time. Both sides are hashed first:
-// subtle.ConstantTimeCompare returns at once when the lengths differ, which would
-// tell a caller how long the password is.
+// secureEqual compares two secrets in constant time, whatever their lengths: see
+// authguard.Equal, which every credential comparison in the module shares so the
+// property is fixed in one place rather than re-derived in each.
 func secureEqual(got, want string) bool {
-	g, w := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(want))
-	return subtle.ConstantTimeCompare(g[:], w[:]) == 1
+	return authguard.Equal(got, want)
 }
 
 func (h *wsHub) acceptPublish(topic string, payload json.RawMessage) error {

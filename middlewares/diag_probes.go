@@ -53,7 +53,10 @@ var (
 func storeLastPanic(text string) {
 	const max = 300
 	if len(text) > max {
-		text = text[:max] + "…"
+		// Cut on a character boundary: a byte-count cut through a multi-byte rune
+		// left invalid UTF-8 in front of the ellipsis, which the JSON encoding of the
+		// report then replaced with U+FFFD.
+		text = truncateUTF8(text, max) + "…"
 	}
 	lastPanic.Store(&text)
 }
@@ -91,6 +94,12 @@ type jwtFacts struct {
 	CustomLookup    bool
 	CustomValidator bool
 	CustomUnauth    bool
+	Issuer          bool
+	Audience        bool
+	Leeway          time.Duration
+	PublishesEvents bool
+	RotatingKeys    bool
+	RoleClaim       string
 }
 
 // minHMACSecretBytes is the shortest HMAC key that is not a finding.
@@ -265,7 +274,9 @@ func corsProbe() diag.Report {
 			notes = append(notes, "AllowOrigins is \"*\", so any site can read responses from "+
 				"this service.")
 		}
-		if cfg.AllowOrigins == "" {
+		notes = append(notes, corsEntryNotes(cfg)...)
+		detail["allow_origin_func"] = cfg.AllowOriginFunc != nil
+		if cfg.AllowOrigins == "" && cfg.AllowOriginFunc == nil {
 			notes = append(notes, "AllowOrigins is empty, so no Access-Control-Allow-Origin header "+
 				"is sent and every cross-origin read is blocked by the browser. The middleware is "+
 				"installed but has nothing to permit.")
@@ -305,11 +316,18 @@ func securityProbe() diag.Report {
 		if cfg.StrictTransportSecurity == "" {
 			missing = append(missing, "Strict-Transport-Security")
 		}
+		if cfg.XContentTypeOptions == "" {
+			missing = append(missing, "X-Content-Type-Options")
+		}
+		detail["permissions_policy"] = cfg.PermissionsPolicy
 	}
 
 	var notes []string
 	if !snap.Counting {
 		notes = append(notes, notCountingNote)
+	}
+	if cfg := securityConfig.Load(); cfg != nil {
+		notes = append(notes, securityConfigNotes(cfg)...)
 	}
 	if len(missing) > 0 {
 		notes = append(notes, fmt.Sprintf("These headers are unset and therefore not sent: %v. "+
@@ -318,6 +336,57 @@ func securityProbe() diag.Report {
 	}
 	return diag.OK(fmt.Sprintf("installed; %d response(s) secured", snap.Hits), detail).
 		WithNotes(notes...)
+}
+
+// securityConfigNotes names the configured values that look right and do nothing, which
+// is the failure a header check cannot see: the header is present, so a scan that only
+// looks for presence passes it.
+func securityConfigNotes(cfg *SecurityOptions) []string {
+	var notes []string
+	// The Feature-Policy syntax quotes its keywords ('none', 'self'); Permissions-Policy
+	// is a structured header and does not. A browser that cannot parse the value drops
+	// the whole header without a word.
+	if pp := cfg.PermissionsPolicy; strings.Contains(pp, "'none'") || strings.Contains(pp, "'self'") {
+		notes = append(notes, "Permissions-Policy is written in the old Feature-Policy syntax "+
+			"(quoted keywords such as 'none'), which browsers cannot parse as a Permissions-Policy: "+
+			"the header is ignored and restricts nothing. Write it as geolocation=(), camera=(self).")
+	}
+	if x := cfg.XXSSProtection; strings.HasPrefix(x, "1") {
+		notes = append(notes, "X-XSS-Protection is enabled. The browser XSS auditors it controlled were "+
+			"removed because they could be abused to leak data or break pages; \"0\" is the current advice.")
+	}
+	if cfg.ExpectCT != "" && cfg.ExpectCT != SecurityOff {
+		notes = append(notes, "Expect-CT is set. Browsers have ignored it since 2022; it costs bytes on "+
+			"every response and enforces nothing.")
+	}
+	return notes
+}
+
+// corsEntryNotes lists AllowOrigins entries that look like they do something and do not:
+// a "*" among other origins (it only means "any" on its own) and a wildcard pattern the
+// middleware could not use. Both fail closed, which is safe and also silent — the browser
+// reports a blocked request and nothing on the server says why.
+func corsEntryNotes(cfg *CORSOptions) []string {
+	if !strings.Contains(cfg.AllowOrigins, ",") && cfg.AllowOrigins != "" && !strings.Contains(cfg.AllowOrigins, "*") {
+		return nil
+	}
+	var notes []string
+	entries := strings.Split(cfg.AllowOrigins, ",")
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		switch {
+		case e == "*" && len(entries) > 1:
+			notes = append(notes, `AllowOrigins has "*" inside a list, where it matches nothing: `+
+				`"*" means "any origin" only when it is the whole value. Use AllowOriginFunc to allow origins `+
+				`by a rule of your own.`)
+		case strings.Contains(e, "*") && e != "*":
+			if _, ok := parseCORSPattern(e); !ok {
+				notes = append(notes, fmt.Sprintf("AllowOrigins entry %q is not a usable wildcard and allows "+
+					"nothing; the form is https://*.example.com (one wildcard, as the first host label).", e))
+			}
+		}
+	}
+	return notes
 }
 
 // jwtProbe reports the JWT middleware.
@@ -367,6 +436,12 @@ func jwtProbe() diag.Report {
 		if len(facts.RequiredRoles) > 0 {
 			detail["required_roles"] = facts.RequiredRoles
 		}
+		detail["role_claim"] = facts.RoleClaim
+		detail["issuer_checked"] = facts.Issuer
+		detail["audience_checked"] = facts.Audience
+		detail["leeway"] = facts.Leeway.String()
+		detail["publishes_events"] = facts.PublishesEvents
+		detail["rotating_keys"] = facts.RotatingKeys
 		detail["custom_token_lookup"] = facts.CustomLookup
 		detail["custom_claims_validator"] = facts.CustomValidator
 		detail["custom_unauthorized_handler"] = facts.CustomUnauth
@@ -378,6 +453,14 @@ func jwtProbe() diag.Report {
 				"a single captured token, and whoever recovers it can sign tokens with any claims, "+
 				"including any role. Use 32+ bytes of random data, not a passphrase.",
 				facts.SecretBytes, facts.Algorithm, minHMACSecretBytes))
+		}
+		// Tokens from an identity provider are signed with the provider's key, which
+		// every client of that provider shares: without an audience check, a token it
+		// issued for some other application verifies here.
+		if !strings.HasPrefix(facts.Algorithm, "HS") && !facts.Audience {
+			notes = append(notes, "No Audience is configured. Tokens signed with "+facts.Algorithm+
+				" usually come from an identity provider that issues tokens for many applications; "+
+				"without an audience check a token issued for another application is accepted here.")
 		}
 		if facts.RefreshEnabled && strings.HasPrefix(facts.Algorithm, "HS") &&
 			facts.RefreshBytes < minHMACSecretBytes {
@@ -409,10 +492,48 @@ func localeProbe() diag.Report {
 }
 
 // loggingProbe reports the request logger.
+//
+// The configuration is part of the report because the failure it helps with is "I
+// turned on logging and see nothing": a logger built with io.Discard and no Events, or
+// with every path in SkipPaths, is installed and silent, and the numbers alone do not
+// say why. Write failures are reported as degraded because a logger whose writer fails
+// loses lines without a single visible symptom.
 func loggingProbe() diag.Report {
-	return countedReport(loggingInstalled.Load(),
-		"the request logger is not installed; add middleware.LoggerMiddleware() with router.Use",
-		"request(s) logged", "logged", "skipped", &loggingCounter)
+	if !loggingInstalled.Load() {
+		return diag.Off("the request logger is not installed; add middleware.LoggingMiddleware() with router.Use")
+	}
+
+	snap := loggingCounter.Snapshot()
+	detail := counterDetail(snap, "logged", "skipped")
+	if f := loggingConfig.Load(); f != nil {
+		format := "text"
+		if f.JSON {
+			format = "json"
+		}
+		detail["format"] = format
+		detail["buffered"] = f.Buffered
+		detail["lines_discarded"] = f.Discard
+		detail["publishes_events"] = f.Events
+		detail["skip_rules"] = f.Skips
+	}
+
+	summary := fmt.Sprintf("installed; %d request(s) logged, %d skipped", snap.Hits, snap.Misses)
+	var notes []string
+	if !snap.Counting {
+		notes = append(notes, notCountingNote)
+	}
+	if f := loggingConfig.Load(); f != nil && f.Discard && !f.Events {
+		notes = append(notes, "Lines are discarded (Output is io.Discard) and no Events bus is set, so this "+
+			"logger formats nothing and publishes nothing: it is installed and has no output at all.")
+	}
+
+	if failed := logWriteFailures.Load(); failed > 0 {
+		detail["write_failures"] = failed
+		notes = append(notes, "The log writer returned an error or panicked; the lines in those writes "+
+			"were lost. Check the destination (a full disk, a closed pipe, a rotated file).")
+		return diag.Degraded(fmt.Sprintf("%s; %d log write(s) failed", summary, failed), detail).WithNotes(notes...)
+	}
+	return diag.OK(summary, detail).WithNotes(notes...)
 }
 
 // recoveryProbe reports the panic-recovery middleware.
@@ -463,8 +584,9 @@ func recoveryProbe() diag.Report {
 	// which is precisely why nothing else in the process is going to report this.
 	summary := fmt.Sprintf("installed; %d handler panic(s) recovered", panics)
 	notes := []string{
-		"Each recovered panic returned a bare 500 to a client and printed a stack trace to " +
-			"stdout. The stack traces are the only record of where they happened — this probe " +
+		"Each recovered panic returned a 500 to a client and wrote a stack trace to the " +
+			"middleware's output (stdout by default) or published it as an events.RequestPanicked. " +
+			"The stack traces are the only record of where they happened — this probe " +
 			"keeps the count and the most recent value, not the traces.",
 	}
 	if last := lastPanic.Load(); last != nil {

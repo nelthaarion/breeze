@@ -21,10 +21,13 @@
 package authguard
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"hash"
 	"net"
 	"net/http"
 	"strings"
@@ -45,15 +48,121 @@ const MinRemoteTokenLength = 16
 
 // Equal reports whether presented is the expected token.
 //
-// Both values are hashed first and the digests compared in constant time. Comparing the
-// raw strings with subtle.ConstantTimeCompare is constant-time only for equal lengths —
-// it returns immediately when the lengths differ, so a caller timing responses learns
-// how long the token is. A fixed-size digest removes that: the comparison always looks
-// at 32 bytes, whatever was presented.
+// Both values are reduced to a fixed-size digest and the digests are compared in
+// constant time. Comparing the raw strings with subtle.ConstantTimeCompare is
+// constant-time only for equal lengths — it returns immediately when the lengths differ,
+// so a caller timing responses learns how long the token is. A fixed-size digest removes
+// that: the comparison always looks at 32 bytes, whatever was presented.
+//
+// # Why the digest is an HMAC and not a bare hash
+//
+// The digest only has to be a fixed-size, content-independent stand-in for each side;
+// it is never stored and never leaves the process. A bare SHA-256 does that job, but it
+// is also the textbook mistake for passwords — a fast, unkeyed hash of a credential —
+// and a reader (or a static analyser) cannot tell from the call site that nothing here
+// is being stored or looked up. Keying the digest with a random per-process value makes
+// the intent structural: the digests are meaningless outside this process, so there is
+// nothing to precompute, replay or confuse with a password hash. It is the "double HMAC"
+// comparison.
+//
+// The cost is two HMAC-SHA256 computations per call on pooled state, with no allocation
+// once the pool is warm.
 func Equal(presented, expected string) bool {
-	a := sha256.Sum256([]byte(presented))
-	b := sha256.Sum256([]byte(expected))
-	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+	st := equalStates.Get().(*equalState)
+	defer equalStates.Put(st)
+	a := st.digestString(presented, &st.a)
+	b := st.digestString(expected, &st.b)
+	return subtle.ConstantTimeCompare(a, b) == 1
+}
+
+// Secret is an expected credential, digested once.
+//
+// Equal digests both of its arguments on every call. When one side is fixed for the
+// life of the process — a configured password or token — digesting it again for every
+// request is wasted work, so a Secret keeps its digest and Match digests only what the
+// caller presented. The digest is keyed like Equal's and equally meaningless outside the
+// process. The zero value matches nothing, so a Secret that was never filled in fails
+// closed.
+type Secret struct {
+	sum [sha256.Size]byte
+}
+
+// NewSecret digests expected for later comparison with Match.
+func NewSecret(expected string) Secret {
+	st := equalStates.Get().(*equalState)
+	defer equalStates.Put(st)
+	var s Secret
+	copy(s.sum[:], st.digestString(expected, &st.a))
+	return s
+}
+
+// Match reports whether presented is the secret, in constant time and independent of
+// presented's length.
+func (s *Secret) Match(presented string) bool {
+	st := equalStates.Get().(*equalState)
+	defer equalStates.Put(st)
+	return subtle.ConstantTimeCompare(st.digestString(presented, &st.a), s.sum[:]) == 1
+}
+
+// MatchBytes is Match for a credential the caller holds as bytes, which saves
+// converting it to a string first.
+func (s *Secret) MatchBytes(presented []byte) bool {
+	st := equalStates.Get().(*equalState)
+	defer equalStates.Put(st)
+	return subtle.ConstantTimeCompare(st.digestBytes(presented, &st.a), s.sum[:]) == 1
+}
+
+// equalKey keys every digest Equal and Secret compute. It is generated on first use and
+// lives for the life of the process: two processes digest the same string to different
+// values, which is the point.
+var equalKey = sync.OnceValue(func() []byte {
+	key := make([]byte, sha256.Size)
+	if _, err := rand.Read(key); err != nil {
+		// crypto/rand does not fail on any supported platform; if it ever does there is
+		// no safe way to continue, and a comparison keyed with zeros would only look
+		// like it was working.
+		panic("authguard: the system random source failed: " + err.Error())
+	}
+	return key
+})
+
+// equalState is the reusable working set of one digest: the keyed hash, a scratch
+// buffer for turning a string into bytes without allocating, and the two outputs.
+type equalState struct {
+	mac  hash.Hash
+	buf  []byte
+	a, b [sha256.Size]byte
+}
+
+var equalStates = sync.Pool{New: func() any {
+	return &equalState{mac: hmac.New(sha256.New, equalKey())}
+}}
+
+// maxScratch is the largest scratch buffer kept in the pool. A presented credential is
+// attacker-controlled, so a request carrying a megabyte "password" must not leave a
+// megabyte behind in a pool.
+const maxScratch = 4 << 10
+
+// digestString returns the keyed digest of s, written into out.
+func (st *equalState) digestString(s string, out *[sha256.Size]byte) []byte {
+	st.buf = append(st.buf[:0], s...)
+	return st.digestBuf(out)
+}
+
+// digestBytes returns the keyed digest of b, written into out.
+func (st *equalState) digestBytes(b []byte, out *[sha256.Size]byte) []byte {
+	st.buf = append(st.buf[:0], b...)
+	return st.digestBuf(out)
+}
+
+func (st *equalState) digestBuf(out *[sha256.Size]byte) []byte {
+	st.mac.Reset()
+	st.mac.Write(st.buf)
+	sum := st.mac.Sum(out[:0])
+	if cap(st.buf) > maxScratch {
+		st.buf = nil
+	}
+	return sum
 }
 
 // ValidateRemote checks an operator-supplied token that will guard a listener reachable

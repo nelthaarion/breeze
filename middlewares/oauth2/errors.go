@@ -53,4 +53,8 @@ var (
 	// ErrNonceMismatch is returned when the id_token's nonce claim does not
 	// match the nonce issued for the flow (ID token replay protection).
 	ErrNonceMismatch = errors.New("oauth2: nonce mismatch")
+
+	// ErrIDTokenInvalid is returned when the id_token is not meant for this
+	// application (its audience does not include the ClientID) or has expired.
+	ErrIDTokenInvalid = errors.New("oauth2: invalid id_token")
 )

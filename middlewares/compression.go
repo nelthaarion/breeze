@@ -2,8 +2,9 @@ package middleware
 
 import (
 	"bytes"
-	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,15 +48,52 @@ type CompressionOptions struct {
 	// MinSize is the smallest response body, in bytes, that is compressed. Shorter
 	// bodies are sent as they are: compressing a few dozen bytes pays the whole
 	// encoder setup, usually saves nothing and can make the body larger. The zero
-	// value compresses every non-empty body, as CompressionMiddleware always has;
-	// a few hundred bytes is the usual choice for JSON APIs (nginx's
-	// gzip_min_length defaults to 20, many servers use 256 to 1024).
+	// value compresses every non-empty body that compression makes smaller (a body
+	// that would come out the same size or larger is always sent as it is); a few
+	// hundred bytes is the usual choice for JSON APIs (nginx's gzip_min_length
+	// defaults to 20, many servers use 256 to 1024).
 	MinSize int
+
+	// Skip, when set, is called with the finished response and may return true to
+	// leave it uncompressed: a path whose bodies are already compressed in a way
+	// the content type does not show, a streaming endpoint, a response a proxy in
+	// front compresses itself. It is called only for responses that would otherwise
+	// be compressed.
+	Skip func(ctx *breeze.Context) bool
+
+	// BrotliLevel, GzipLevel and DeflateLevel trade speed for size. Zero is the
+	// library default, which is 6 for all three. Brotli accepts 1–11 and gzip/deflate
+	// 1–9; a value outside the range uses the default.
+	//
+	// On a 120 KB JSON body (measured here, one core) brotli at level 4 takes about
+	// half the time of level 6 for output about 9% larger, and level 2 a third of the
+	// time for about 9% larger; gzip at level 1 takes about half the time of level 6
+	// for output about a third larger. A service that is CPU-bound on compressing
+	// responses built per request should look here first. Small bodies are dominated
+	// by the encoder's fixed setup cost, and the level hardly matters.
+	BrotliLevel, GzipLevel, DeflateLevel int
 }
 
 // CompressionMiddlewareWith is CompressionMiddleware with options.
+//
+// A response is compressed when all of the following hold, and otherwise sent
+// untouched:
+//
+//   - it has a body at least MinSize bytes long;
+//   - the client's Accept-Encoding allows br, gzip or deflate (q=0 refuses one);
+//   - it is not already encoded, partial (206 or Content-Range), body-less
+//     (1xx, 204, 205, 304) or marked Cache-Control: no-transform;
+//   - its Content-Type is not one that is already compressed — images other than
+//     SVG, audio, video, archives, PDF and fonts, where the encoder spends its time
+//     and the result is the same size or larger;
+//   - Skip, if set, does not veto it;
+//   - the compressed body is actually smaller.
+//
+// The encoding is the one the client rates highest; among equals br is preferred to
+// gzip and gzip to deflate.
 func CompressionMiddlewareWith(opts CompressionOptions) breeze.HandlerFunc {
 	compressionInstalled.Store(true)
+	enc := newEncoders(opts)
 	return func(ctx *breeze.Context) error {
 		// Run the handler first — we need its response to compress. A failure is
 		// returned straight away: the error path writes its own body, and compressing
@@ -65,10 +103,11 @@ func CompressionMiddlewareWith(opts CompressionOptions) breeze.HandlerFunc {
 		}
 
 		// Nothing to compress.
-		if ctx.Res == nil || len(ctx.Res.Body) == 0 {
+		res := ctx.Res
+		if res == nil || len(res.Body) == 0 {
 			return nil
 		}
-		if len(ctx.Res.Body) < opts.MinSize {
+		if len(res.Body) < opts.MinSize {
 			compressionCounter.Miss()
 			return nil
 		}
@@ -79,56 +118,34 @@ func CompressionMiddlewareWith(opts CompressionOptions) breeze.HandlerFunc {
 			return nil
 		}
 
-		// Don't double-compress if another layer already encoded the body.
-		if ctx.GetHeader("Content-Encoding") != "" {
+		if notCompressible(ctx, res, &opts) {
 			compressionCounter.Miss()
 			return nil
 		}
-
-		var encoding string
-		var compressed []byte
-
-		original := len(ctx.Res.Body)
 
 		// Honor q-values. strings.Contains("gzip;q=0", "gzip") was a protocol bug:
 		// it compressed responses the client explicitly said it did not accept.
-		qs := parseAcceptEncoding(accept)
-		for _, candidate := range []string{"br", "gzip", "deflate"} {
-			if qs.of(candidate) <= 0 {
-				continue
-			}
-			switch candidate {
-			case "br":
-				compressed, encoding = compressBrotli(ctx.Res.Body)
-			case "gzip":
-				compressed, encoding = compressGzip(ctx.Res.Body)
-			case "deflate":
-				compressed, encoding = compressDeflate(ctx.Res.Body)
-			}
-			break
-		}
+		encoding := chooseEncoding(parseAcceptEncoding(accept))
 		if encoding == "" {
 			compressionCounter.Miss()
 			return nil
 		}
 
-		// Only swap the body if compression actually produced output.
-		if encoding == "" {
+		original := len(res.Body)
+		compressed := enc.compress(encoding, res.Body)
+		// An encoder that failed, or one that made the body no smaller, is not worth
+		// sending: the client would pay the decode and the wire would carry the same
+		// bytes or more, plus a Content-Encoding header.
+		if len(compressed) == 0 || len(compressed) >= original {
 			compressionCounter.Miss()
 			return nil
 		}
 
-		ctx.Res.Body = compressed
+		res.Body = compressed
 		ctx.SetHeader("Content-Encoding", encoding)
 		// Preserve existing Vary members; replacing Vary can invalidate cache keys
 		// chosen by unrelated middleware (for example Vary: Origin).
-		vary := ctx.GetHeader("Vary")
-		if vary == "" {
-			vary = "Accept-Encoding"
-		} else if !headerListContains(vary, "Accept-Encoding") {
-			vary += ", Accept-Encoding"
-		}
-		ctx.SetHeader("Vary", vary)
+		addVary(ctx, "Accept-Encoding")
 
 		// One gate read for the hit, the bytes and the saving together; see
 		// diag.Counter.HitBytes. The per-algorithm counter is incremented inside
@@ -148,6 +165,119 @@ func CompressionMiddlewareWith(opts CompressionOptions) breeze.HandlerFunc {
 
 		return nil
 	}
+}
+
+// chooseEncoding picks the encoding the client rates highest. Ties go to the server's
+// preference, br then gzip then deflate, because the comparison is strict and
+// evaluated in that order. "" means the client accepts none of the three.
+func chooseEncoding(q acceptQ) string {
+	best, bestQ := "", 0.0
+	if q.br > bestQ {
+		best, bestQ = "br", q.br
+	}
+	if q.gzip > bestQ {
+		best, bestQ = "gzip", q.gzip
+	}
+	if q.deflate > bestQ {
+		best = "deflate"
+	}
+	return best
+}
+
+// notCompressible reports whether a finished response should be sent as it is.
+func notCompressible(ctx *breeze.Context, res *breeze.HTTPResponse, opts *CompressionOptions) bool {
+	switch s := res.Status; {
+	case s >= 100 && s < 200, s == 204, s == 205, s == 304:
+		return true // no body to compress
+	case s == 206:
+		return true // a part of a representation: compressing it would corrupt the range
+	}
+	// Don't double-compress if another layer already encoded the body.
+	if ctx.GetHeader("Content-Encoding") != "" || ctx.GetHeader("Content-Range") != "" {
+		return true
+	}
+	if cc := ctx.GetHeader("Cache-Control"); cc != "" && headerHasToken(cc, "no-transform") {
+		return true
+	}
+	if incompressibleType(ctx.GetHeader("Content-Type")) {
+		return true
+	}
+	return opts.Skip != nil && opts.Skip(ctx)
+}
+
+// incompressibleType reports whether a Content-Type names a format that is already
+// compressed. Anything it does not recognise — including no Content-Type at all — is
+// compressed, as it always was; a wrong "compress" costs some CPU, a wrong "skip"
+// costs bandwidth for every client forever.
+func incompressibleType(contentType string) bool {
+	ct := contentType
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	ct = strings.TrimSpace(ct)
+	if ct == "" {
+		return false
+	}
+	// The overwhelming majority of responses: stop at the first byte.
+	switch ct[0] {
+	case 't', 'T': // text/…
+		return false
+	}
+	if strings.HasPrefix(ct, "application/json") {
+		return false
+	}
+
+	if hasPrefixFold(ct, "image/") {
+		switch {
+		case strings.EqualFold(ct, "image/svg+xml"), strings.EqualFold(ct, "image/bmp"),
+			strings.EqualFold(ct, "image/x-icon"), strings.EqualFold(ct, "image/vnd.microsoft.icon"),
+			strings.EqualFold(ct, "image/tiff"), strings.EqualFold(ct, "image/x-ms-bmp"):
+			return false // uncompressed or text formats
+		}
+		return true
+	}
+	if hasPrefixFold(ct, "video/") || hasPrefixFold(ct, "audio/") {
+		return true
+	}
+	for _, t := range alreadyCompressedTypes {
+		if strings.EqualFold(ct, t) {
+			return true
+		}
+	}
+	return false
+}
+
+var alreadyCompressedTypes = [...]string{
+	"application/zip", "application/gzip", "application/x-gzip", "application/x-bzip2",
+	"application/x-xz", "application/zstd", "application/x-7z-compressed",
+	"application/x-rar-compressed", "application/vnd.rar", "application/x-tar-gz",
+	"application/pdf", "application/java-archive",
+	"font/woff", "font/woff2", "application/font-woff", "application/font-woff2",
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+// headerHasToken reports whether the comma-separated header value lists token (for a
+// Cache-Control directive, the name before any "=value"), ignoring case. It does not
+// allocate.
+func headerHasToken(list, token string) bool {
+	for len(list) > 0 {
+		var item string
+		if i := strings.IndexByte(list, ','); i >= 0 {
+			item, list = list[:i], list[i+1:]
+		} else {
+			item, list = list, ""
+		}
+		if i := strings.IndexByte(item, '='); i >= 0 {
+			item = item[:i]
+		}
+		if strings.EqualFold(strings.TrimSpace(item), token) {
+			return true
+		}
+	}
+	return false
 }
 
 func encodingQValue(header, encoding string) float64 {
@@ -183,15 +313,6 @@ func encodingQValue(header, encoding string) float64 {
 	return 0
 }
 
-func headerListContains(value, wanted string) bool {
-	for _, part := range strings.Split(value, ",") {
-		if strings.EqualFold(strings.TrimSpace(part), wanted) {
-			return true
-		}
-	}
-	return false
-}
-
 // ─── Pooled encoders ─────────────────────────────────────────────────────────
 //
 // Each encoder type has its own sync.Pool. The pattern is:
@@ -205,100 +326,128 @@ func headerListContains(value, wanted string) bool {
 // large (the compressed output) and reusing it avoids growing a new slice
 // each time.
 
+// encoder is the part of brotli.Writer, gzip.Writer and zlib.Writer the pool code uses.
+type encoder interface {
+	io.WriteCloser
+	Reset(io.Writer)
+}
+
+const (
+	defaultBrotliLevel = 6 // brotli.DefaultCompression
+	defaultGzipLevel   = gzip.DefaultCompression
+	defaultFlateLevel  = zlib.DefaultCompression
+)
+
 var brotliPool = sync.Pool{
-	New: func() any { return brotli.NewWriter(nil) },
+	New: func() any { return brotli.NewWriterLevel(nil, defaultBrotliLevel) },
 }
 
 var gzipPool = sync.Pool{
 	New: func() any { return gzip.NewWriter(nil) },
 }
 
+// flatePool holds zlib writers. HTTP's "deflate" content coding is the zlib format
+// (RFC 1950), a two-byte header and a checksum around the raw DEFLATE stream; this
+// pool used to hold raw flate writers, which strict clients (Java's Inflater, .NET's
+// ZLibStream, older browsers) cannot decode. Clients that accepted raw DEFLATE
+// accept the zlib form too, so nothing that worked stops working.
 var flatePool = sync.Pool{
-	New: func() any {
-		w, err := flate.NewWriter(nil, flate.DefaultCompression)
-		if err != nil {
-			// flate.NewWriter only errors on invalid level; DefaultCompression
-			// is always valid. This should never happen.
-			panic("middleware: flate.NewWriter(DefaultCompression) failed: " + err.Error())
-		}
-		return w
-	},
+	New: func() any { return zlib.NewWriter(nil) },
 }
 
 var bufferPool = sync.Pool{
 	New: func() any { return &bytes.Buffer{} },
 }
 
-// compressBrotli compresses data using a pooled brotli encoder.
-// Returns (compressed, "br") on success, (nil, "") on failure.
-func compressBrotli(data []byte) ([]byte, string) {
-	buf := bufferPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer bufferPool.Put(buf)
+// maxPooledBuffer is the largest output buffer kept in the pool. A response of a few
+// megabytes would otherwise leave a buffer that size behind for every encoder to carry
+// for the life of the process.
+const maxPooledBuffer = 1 << 20
 
-	w := brotliPool.Get().(*brotli.Writer)
-	defer brotliPool.Put(w)
-	w.Reset(buf)
-
-	if _, err := w.Write(data); err != nil {
-		w.Close()
-		return nil, ""
-	}
-	if err := w.Close(); err != nil {
-		return nil, ""
-	}
-
-	// Copy the compressed bytes because buf will be reused by the next
-	// caller. The pool's buffer's internal []byte cannot be retained.
-	out := make([]byte, len(buf.Bytes()))
-	copy(out, buf.Bytes())
-	return out, "br"
+// encoders are the pools one middleware instance compresses with. An instance that
+// keeps the default levels shares the package pools; one that sets a level gets pools
+// of its own, since an encoder's level is fixed when it is built.
+type encoders struct {
+	brotli, gzip, deflate *sync.Pool
 }
 
-// compressGzip compresses data using a pooled gzip encoder.
-// Returns (compressed, "gzip") on success, (nil, "") on failure.
-func compressGzip(data []byte) ([]byte, string) {
-	buf := bufferPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer bufferPool.Put(buf)
+var defaultEncoders = &encoders{brotli: &brotliPool, gzip: &gzipPool, deflate: &flatePool}
 
-	w := gzipPool.Get().(*gzip.Writer)
-	defer gzipPool.Put(w)
-	w.Reset(buf)
-
-	if _, err := w.Write(data); err != nil {
-		w.Close()
-		return nil, ""
+func newEncoders(o CompressionOptions) *encoders {
+	e := *defaultEncoders
+	if l := o.BrotliLevel; l >= 1 && l <= 11 && l != defaultBrotliLevel {
+		e.brotli = &sync.Pool{New: func() any { return brotli.NewWriterLevel(nil, l) }}
 	}
-	if err := w.Close(); err != nil {
-		return nil, ""
+	if l := o.GzipLevel; l >= 1 && l <= 9 && l != 6 {
+		e.gzip = &sync.Pool{New: func() any {
+			w, err := gzip.NewWriterLevel(nil, l)
+			if err != nil {
+				return gzip.NewWriter(nil) // unreachable: the level was range-checked
+			}
+			return w
+		}}
 	}
-
-	out := make([]byte, len(buf.Bytes()))
-	copy(out, buf.Bytes())
-	return out, "gzip"
+	if l := o.DeflateLevel; l >= 1 && l <= 9 && l != 6 {
+		e.deflate = &sync.Pool{New: func() any {
+			w, err := zlib.NewWriterLevel(nil, l)
+			if err != nil {
+				return zlib.NewWriter(nil) // unreachable: the level was range-checked
+			}
+			return w
+		}}
+	}
+	return &e
 }
 
-// compressDeflate compresses data using a pooled flate encoder.
-// Returns (compressed, "deflate") on success, (nil, "") on failure.
+// compress encodes data as the named coding, or returns nil if the encoder failed.
+func (e *encoders) compress(encoding string, data []byte) []byte {
+	switch encoding {
+	case "br":
+		return encodeWith(e.brotli, data)
+	case "gzip":
+		return encodeWith(e.gzip, data)
+	case "deflate":
+		return encodeWith(e.deflate, data)
+	}
+	return nil
+}
+
+// encodeWith compresses data with an encoder from pool, through a pooled buffer.
+func encodeWith(pool *sync.Pool, data []byte) []byte {
+	buf := bufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+
+	w := pool.Get().(encoder)
+	w.Reset(buf)
+	_, werr := w.Write(data)
+	cerr := w.Close()
+	pool.Put(w)
+
+	var out []byte
+	if werr == nil && cerr == nil {
+		// Copy the compressed bytes because buf will be reused by the next caller.
+		// The pool's buffer's internal []byte cannot be retained.
+		out = make([]byte, buf.Len())
+		copy(out, buf.Bytes())
+	}
+	if buf.Cap() <= maxPooledBuffer {
+		bufferPool.Put(buf)
+	}
+	return out
+}
+
+// compressBrotli, compressGzip and compressDeflate are the default-level encoders as
+// plain functions, for callers (and tests) that want one coding without a middleware.
+// They return (compressed, coding), or (nil, "") if the encoder failed.
+func compressBrotli(data []byte) ([]byte, string) { return withCoding(defaultEncoders, "br", data) }
+func compressGzip(data []byte) ([]byte, string)   { return withCoding(defaultEncoders, "gzip", data) }
 func compressDeflate(data []byte) ([]byte, string) {
-	buf := bufferPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer bufferPool.Put(buf)
+	return withCoding(defaultEncoders, "deflate", data)
+}
 
-	w := flatePool.Get().(*flate.Writer)
-	defer flatePool.Put(w)
-	w.Reset(buf)
-
-	if _, err := w.Write(data); err != nil {
-		w.Close()
-		return nil, ""
+func withCoding(e *encoders, coding string, data []byte) ([]byte, string) {
+	if out := e.compress(coding, data); out != nil {
+		return out, coding
 	}
-	if err := w.Close(); err != nil {
-		return nil, ""
-	}
-
-	out := make([]byte, len(buf.Bytes()))
-	copy(out, buf.Bytes())
-	return out, "deflate"
+	return nil, ""
 }

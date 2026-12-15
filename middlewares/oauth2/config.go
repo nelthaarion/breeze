@@ -3,6 +3,8 @@ package oauth2
 import (
 	"net/http"
 	"time"
+
+	"github.com/nelthaarion/breeze/v2/events"
 )
 
 // SessionMode selects how the authenticated session is persisted between the
@@ -87,6 +89,19 @@ type Config struct {
 	// pooled client is used. Exposed for testing (mock servers) and custom
 	// transports.
 	HTTPClient *http.Client
+
+	// Events, when non-nil, receives events.OAuthStarted when a login begins,
+	// events.OAuthSucceeded when a callback completes, events.OAuthFailed when one
+	// does not, and events.TokenRefreshed when Refresh renews an access token — so the
+	// dashboard's Events page shows the flow and anything subscribed (an audit
+	// trail, an alert on a burst of failures) gets it as data. Each is published only
+	// when something would receive it.
+	//
+	// OAuthStarted.State is left empty: it is the CSRF token of the flow, and an event
+	// reaches logs and the dashboard. OAuthSucceeded carries the user's id and email,
+	// which the application already holds; do not subscribe a listener that
+	// ships them somewhere the user has not agreed to.
+	Events *events.Bus
 
 	// driver caches the resolved ProviderDriver after normalize().
 	driver ProviderDriver

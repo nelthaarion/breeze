@@ -127,13 +127,13 @@ func cloneJSONValue(v any) any {
 }
 
 // verifyAccess validates an access token, through the cache when one is configured.
-func verifyAccess(cache *jwtCache, token string, key []byte, method jwt.SigningMethod) (jwt.MapClaims, bool) {
+func verifyAccess(cache *jwtCache, token string, v *jwtVerifier) (jwt.MapClaims, bool) {
 	if cache != nil {
 		if claims, ok := cache.lookup(token); ok {
 			return claims, true
 		}
 	}
-	claims, ok := validateJWTKey(token, key, method, "access")
+	claims, ok := v.verify(token, "access")
 	if ok && cache != nil {
 		cache.store(token, claims)
 	}

@@ -1,12 +1,11 @@
 package aggregator
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"strings"
 
 	"github.com/nelthaarion/breeze/v2"
+	"github.com/nelthaarion/breeze/v2/internal/authguard"
 )
 
 // readAuth is intentionally Basic Auth rather than the dashboard's cookie
@@ -16,8 +15,10 @@ func readAuth(cfg Config) breeze.HandlerFunc {
 	if !cfg.AuthEnabled() {
 		return func(ctx *breeze.Context) error { return ctx.Next() }
 	}
-	wantUser := sha256.Sum256([]byte(cfg.Username))
-	wantPass := sha256.Sum256([]byte(cfg.Password))
+	// The configured credentials are digested once, here, so a request pays for
+	// digesting only what it presented. See authguard.Secret.
+	wantUser := authguard.NewSecret(cfg.Username)
+	wantPass := authguard.NewSecret(cfg.Password)
 	return func(ctx *breeze.Context) error {
 		raw := ctx.Req.Header["authorization"]
 		parts := strings.Fields(raw)
@@ -25,10 +26,11 @@ func readAuth(cfg Config) breeze.HandlerFunc {
 			decoded, err := base64.StdEncoding.DecodeString(parts[1])
 			if err == nil {
 				if split := strings.IndexByte(string(decoded), ':'); split >= 0 {
-					gotUser := sha256.Sum256(decoded[:split])
-					gotPass := sha256.Sum256(decoded[split+1:])
-					if subtle.ConstantTimeCompare(gotUser[:], wantUser[:]) == 1 &&
-						subtle.ConstantTimeCompare(gotPass[:], wantPass[:]) == 1 {
+					// Both halves are always compared: stopping at a wrong username
+					// would tell a caller which half of the pair it got right.
+					userOK := wantUser.MatchBytes(decoded[:split])
+					passOK := wantPass.MatchBytes(decoded[split+1:])
+					if userOK && passOK {
 						return ctx.Next()
 					}
 				}
@@ -48,7 +50,5 @@ func ingestAuthorized(ctx *breeze.Context, token string) bool {
 	if token == "" {
 		return true
 	}
-	want := sha256.Sum256([]byte(token))
-	got := sha256.Sum256([]byte(ctx.Req.Header["x-fleet-token"]))
-	return subtle.ConstantTimeCompare(got[:], want[:]) == 1
+	return authguard.Equal(ctx.Req.Header["x-fleet-token"], token)
 }

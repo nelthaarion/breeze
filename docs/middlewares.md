@@ -101,20 +101,59 @@ does to the request or the response:
 
 ## The middlewares
 
-### `RecoveryMiddleware()`
+### `RecoveryMiddleware()` / `RecoveryMiddlewareWith(RecoveryOptions)`
 
 Recovers a panic, logs it with the stack, and returns a 500. Also feeds the
 `recovery` diagnostic probe with the count, the time and the value of the most
 recent panic — the three facts nothing else in the process retains.
 
+The 500 is sent with `Cache-Control: no-store`: a handler that had marked its
+response `public, max-age=3600` and then panicked used to turn that into an hour of
+cached errors.
+
+| Field | Meaning |
+|---|---|
+| `Output` | where the `[Breeze][PANIC] …` report goes, in one write; default stdout, `io.Discard` to silence it |
+| `Events` | an `*events.Bus` that receives `events.RequestPanicked` (value and stack); the dashboard files it on its panic tab |
+| `Handler` | writes the response instead of the plain 500 (a JSON body, a page); if it panics or writes nothing the default is sent |
+
 Panic facts are counted **ungated**, unlike every other counter here: a panic is
 rare by definition, so the atomic increment is not on a hot path, and a probe that
 answered "counting was off" to "did anything panic?" would be useless.
 
-### `LoggingMiddleware()`
+### `LoggingMiddleware()` / `LoggingMiddlewareWith(LoggingOptions)`
 
 One line per request: method, path, status, duration. Reads everything it needs
 before `Next`.
+
+```
+[Breeze][2026-10-28T09:30:00Z] GET /path -> 200 (1.5ms)
+```
+
+| Field | Meaning |
+|---|---|
+| `Output` | destination; default stdout. `io.Discard` turns line output off and formats nothing — use it when only `Events` is wanted |
+| `Buffered`, `FlushInterval`, `BufferSize` | batch the writes on a background goroutine instead of one `write(2)` per request. A graceful `Stop` flushes it (it subscribes to `events.ApplicationStopping`); call `FlushLogs` on any other exit path. Lines still buffered when the process is killed are lost |
+| `Format` | `LogText` (default) or `LogJSON`: one escaped JSON object per line (`time`, `method`, `path`, `status`, `duration_ns`, `bytes`, and `request_id` / `error` when there are any) |
+| `Events`, `Router` | publish `events.RequestFinished` for every logged request; `Router` fills `Route` with the matched pattern. See below |
+| `SkipPaths`, `Skip` | requests that are neither logged nor published: health checks, metrics scrapes |
+
+**Events and the dashboard.** With `Events: events.Default` (or your own bus) the logger
+publishes one `RequestFinished` per request. It is built to cost almost nothing when no one
+is watching — the event is only constructed when a listener, an observer or a bus
+middleware would receive it (`events.HasAudienceBus`) — and when someone is, the strings in it
+are copies, because the request's own are views into a buffer that is reused. The
+dashboard's Events page shows each dispatch, and `Collector.AttachEvents` also files each
+`RequestFinished` on the Logs page's `http` tab, so an application no longer has to wrap
+the logger's `Output` to feed that tab (a wrapper receives text, and in buffered mode a whole
+batch of lines in one write). A recovered panic reaches the `panic` tab the same way, with
+`RecoveryOptions.Events`. If you set both the old `Output` wrapper and `Events`, the tab shows
+each request twice: choose one.
+
+Measured on this repository's benchmark (one core, `go test ./middlewares -bench Logger`),
+buffered output costs about 120 ns and no allocations per request, against about 195 ns
+and a reallocated buffer under sustained backpressure before; synchronous output is unchanged
+at about 110 ns.
 
 ### `NewRateLimiter(RateLimiterOptions)`
 
@@ -148,33 +187,82 @@ and what you configure is what goes on the wire.
 | `ExposeHeaders` | `"X-Request-Id"` |
 | `AllowCredentials` | `"true"` |
 | `MaxAge` | `"86400"` (seconds) |
+| `AllowOriginFunc` | `func(origin string) bool`, asked about origins `AllowOrigins` did not allow |
+
+`AllowOrigins` is a single origin, `"*"`, or a comma-separated list. A list entry of the form
+`https://*.example.com` allows any subdomain over that scheme, at any depth but never the bare
+domain; a malformed pattern allows nothing, and the `cors` diagnostic probe names it. `"*"`
+inside a list matches nothing — "echo whatever origin asks" is the classic CORS hole and has to
+be written as an `AllowOriginFunc`.
+
+With a list, the request's origin is echoed back when it matches and the response carries
+`Vary: Origin`. The headers for every listed origin are rendered when the middleware is
+constructed, so the common case costs no more than a single origin.
+
+`Access-Control-Allow-Methods`, `-Allow-Headers` and `-Max-Age` are sent on the answer to
+`OPTIONS` only. The browser reads them nowhere else, and on a small JSON API they were a third
+of every response's header bytes.
 
 `AllowOrigins: "*"` with `AllowCredentials: "true"` is rejected by browsers, not
 by this middleware. Name the origin when you need credentials.
 
 ### `SecurityMiddleware(SecurityOptions)` / `DefaultSecurityMiddleware()`
 
-Twelve response headers: CSP, `X-Frame-Options`, `X-Content-Type-Options`,
-`Referrer-Policy`, HSTS, `Permissions-Policy`, `X-XSS-Protection`, `Expect-CT`,
-the three `Cross-Origin-*-Policy` headers, and `Cache-Control`.
+`DefaultSecurityMiddleware()` sends eleven response headers: CSP, `X-Frame-Options`,
+`X-Content-Type-Options`, `Referrer-Policy`, HSTS, `Permissions-Policy`, `X-XSS-Protection: 0`,
+the three `Cross-Origin-*-Policy` headers, and `Cache-Control`. `SecurityOptions` can also send
+`Expect-CT`, `X-DNS-Prefetch-Control`, `X-Permitted-Cross-Domain-Policies`,
+`Origin-Agent-Cluster` and `X-Download-Options`; none is a default.
 
-`DefaultSecurityMiddleware()` is the strict set. Override one field at a time with
-the `With*` helpers:
+`SecurityMiddleware(opts)` sends exactly the headers `opts` names. To change some of the defaults,
+merge onto them:
 
 ```go
-router.Use(middleware.SecurityMiddleware(
+router.Use(middleware.DefaultSecurityMiddlewareWith(
     middleware.WithContentSecurityPolicy("default-src 'self'; img-src *"),
+    middleware.WithXFrameOptions("SAMEORIGIN"),
+    middleware.SecurityOptions{CrossOriginEmbedderPolicy: middleware.SecurityOff}, // drop one
 ))
 ```
 
-### `CompressionMiddleware()`
+`DefaultSecurityOptions().Merge(...)` does the same for a value you want to keep. An empty field
+in an override leaves the default; `SecurityOff` removes the header.
 
-Negotiates `Accept-Encoding` and compresses with brotli, gzip or deflate — in that
-preference order, since brotli wins on ratio for text and every browser that sends
-`br` supports it.
+Three defaults changed because the old ones did not do what they said:
+
+- `Permissions-Policy` was written in the old Feature-Policy syntax
+  (`geolocation 'none'`), which a browser cannot parse as a Permissions-Policy — it ignored the
+  whole header. It is now `geolocation=(), microphone=(), camera=()`. `FeaturePolicy` still
+  works as an alias of `PermissionsPolicy`, but its value must be in the new syntax.
+- `X-XSS-Protection` is `0`. The browser XSS auditors it controlled were removed because they
+  could be abused to leak data or break pages.
+- `Expect-CT` is no longer sent; browsers have ignored it since 2022.
+
+The `security` diagnostic probe flags a configured value in the old syntax, a `1; mode=block`
+and an `Expect-CT`, since a header scan that only checks presence passes all three.
+
+### `CompressionMiddleware()` / `CompressionMiddlewareWith(CompressionOptions)`
+
+Negotiates `Accept-Encoding` and compresses with brotli, gzip or deflate. The client's own
+ranking decides (`gzip;q=1, br;q=0.5` gets gzip); among equals brotli beats gzip beats deflate,
+since brotli wins on ratio for text and every browser that sends `br` supports it. `deflate` is
+the zlib format RFC 9110 specifies; it used to be raw DEFLATE, which strict clients cannot decode.
+
+A response is left alone when it is already encoded, partial (`206` or `Content-Range`),
+body-less (`1xx`, `204`, `205`, `304`), marked `Cache-Control: no-transform`, or has a
+`Content-Type` that is already compressed (images other than SVG, audio, video, archives, PDF,
+fonts) — and when compressing would not make it smaller, which with the default `MinSize` of 0
+used to make small bodies larger. `Vary: Accept-Encoding` is added to any existing `Vary`.
+
+| Field | Meaning |
+|---|---|
+| `MinSize` | bodies shorter than this are never compressed (0: every body compression shrinks) |
+| `Skip` | `func(*Context) bool`: veto compression for a response |
+| `BrotliLevel`, `GzipLevel`, `DeflateLevel` | 0 is the default (6); brotli 1–11, gzip/deflate 1–9. On a 120 KB JSON body brotli 4 takes about half the time of brotli 6 for 9% more output, and gzip 1 about half the time of gzip 6 for a third more |
 
 Encoders are pooled per algorithm. Allocating a fresh brotli encoder costs 4–8 KB,
-and doing that per response put the allocation on the hot path for no benefit.
+and doing that per response put the allocation on the hot path for no benefit. Output buffers
+over 1 MiB are not returned to the pool.
 
 ### `NewETagCache()` + `ETagMiddleware()`
 
@@ -198,13 +286,32 @@ without adding eviction.
 | `RefreshSecret` | `string` | key for refresh tokens |
 | `SigningMethod` | `jwt.SigningMethod` | pinned; e.g. `jwt.SigningMethodHS256` |
 | `TokenLookup` | `func(*Context) (string, string, error)` | defaults to `Authorization: Bearer` |
-| `OnUnauthorized` | `func(*Context, error)` | defaults to a 401 problem+json |
+| `OnUnauthorized` | `func(*Context, error)` | defaults to a 401 with a `WWW-Authenticate` challenge |
 | `UserContextKey` | `string` | where claims land in `ctx` |
 | `RequiredRoles` | `[]string` | role gate |
+| `RoleClaim` | `string` | claim the role gate reads (default `role`); a string or an array of strings |
 | `ClaimsValidator` | `func(jwt.MapClaims) bool` | extra claim checks |
 | `EnableRefreshToken` | `bool` | accept and rotate refresh tokens |
+| `RefreshedAccessTTL` | `time.Duration` | lifetime of the access token minted from a refresh token (default 15 minutes) |
+| `AccessKey` | `any` | public key for RS256/PS256/ES256/EdDSA tokens (set instead of `AccessSecret`) |
+| `Keyfunc` | `jwt.Keyfunc` | per-token key lookup, e.g. a JWKS set by `kid` |
+| `Issuer`, `Audience`, `Leeway` | | require `iss` / `aud`; tolerate clock skew |
+| `Events` | `*events.Bus` | receives `events.AuthenticationFailed` for each rejection |
+| `CacheSize` | `int` | verified-token cache |
 
-It **refuses to construct without `AccessSecret`**. An empty HMAC key verifies any
+Set exactly one of `AccessSecret`, `AccessKey` and `Keyfunc`. With an identity provider's
+tokens (`AccessKey`/`Keyfunc`) set `Audience`: without it a token issued to another application
+is accepted — the `jwt` probe says so. Every token must carry an `exp`; the algorithm is pinned.
+
+`OnUnauthorized` receives one of `ErrNoToken`, `ErrMalformedAuthorization`, `ErrInvalidToken`,
+`ErrInsufficientRole`, `ErrClaimsRejected` (use `errors.Is`). `CookieTokenLookup`,
+`QueryTokenLookup` and `ChainTokenLookup` build a `TokenLookup`; a token in a query string ends up
+in logs and `Referer` headers, so use that one only where a header cannot be set.
+
+A refresh keeps every claim of the refresh token except its own `exp`, `iat`, `nbf`, `jti` and
+`type`, so a tenant or scopes survive it; the handler sees the claims of the new access token.
+
+It **refuses to construct without `AccessSecret`** (or `AccessKey`/`Keyfunc`). An empty HMAC key verifies any
 token an attacker signs with an empty key, so a missing secret is not a degraded
 configuration — it is an open door, and failing at startup is the only safe
 response.
@@ -217,7 +324,15 @@ what closes the `alg: none` and RS256→HS256 confusion attacks.
 ### `LocaleMiddleware(*breeze.I18n)`
 
 Resolves the request locale from `?lang=`, then the `breeze_locale` cookie, then
-`Accept-Language`, and puts it on the context for the template engine.
+`Accept-Language`, and puts it on the context for the template engine. `LocaleMiddlewareWith`
+takes `LocaleOptions`: `QueryParam`, `CookieName`, `CookieMaxAge`, `CookieSecure`,
+`DisableCookie` and `DisableVary`.
+
+It sets `Content-Language` unless the handler already did, and `Vary: Accept-Language, Cookie`
+(not for a locale chosen by `?lang=`, which is part of the URL; not when only one locale is
+loaded). Negotiating an `Accept-Language` costs several allocations, so the answer is
+remembered per header value — bounded, and discarded whenever the locale files are reloaded
+(`I18n.Generation`).
 
 ### `ScalarMiddleware(router, ScalarOptions)`
 

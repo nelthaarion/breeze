@@ -1,0 +1,23 @@
+# gitleaks configuration for Breeze.
+#
+# CI runs gitleaks with its default ruleset; this file keeps that ruleset and adds
+# one narrow allowlist entry. It is picked up automatically because it lives at the
+# repository root as .gitleaks.toml.
+
+title = "Breeze gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public protocol test vectors that are not credentials"
+# Each entry is matched against the whole finding (the part of the line the rule
+# captured), so an entry only ever hides the exact value written here.
+regexes = [
+  # RFC 6455 section 1.3, the worked handshake example. The RFC prints this client
+  # nonce, so it is public by definition; the WebSocket tests send it so that the
+  # expected Sec-WebSocket-Accept value (s3pPLMBiTxaQ9kYGzzhZRbK+xOo=) is a fixed,
+  # documented one. The generic-api-key rule matches it only because the header
+  # name ends in "Key" and the value is a 24-character base64 string.
+  '''^dGhlIHNhbXBsZSBub25jZQ==$''',
+]

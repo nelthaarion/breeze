@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -11,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/nelthaarion/go-json-plus"
 
 	"github.com/nelthaarion/breeze/v2"
 	"github.com/nelthaarion/breeze/v2/diag"
@@ -65,7 +66,7 @@ func TestAppendLogLineJSONIsAlwaysOneValidLine(t *testing.T) {
 		if err := json.Unmarshal(line, &got); err != nil {
 			t.Fatalf("path %q: not valid JSON: %v\n%s", p, err, line)
 		}
-		// encoding/json substitutes U+FFFD for every invalid byte, which is the
+		// github.com/nelthaarion/go-json-plus substitutes U+FFFD for every invalid byte, which is the
 		// behaviour appendJSONString promises.
 		var wantPath string
 		quoted, _ := json.Marshal(p)
@@ -86,8 +87,8 @@ func TestAppendLogLineJSONIsAlwaysOneValidLine(t *testing.T) {
 }
 
 func TestAppendJSONStringMatchesEncodingJSON(t *testing.T) {
-	// Bytes that are valid on their own must come out exactly as encoding/json
-	// writes them, apart from the HTML escapes encoding/json adds and this does not.
+	// Bytes that are valid on their own must come out exactly as github.com/nelthaarion/go-json-plus
+	// writes them, apart from the HTML escapes github.com/nelthaarion/go-json-plus adds and this does not.
 	for _, s := range []string{"", "a", "héllo wörld", `"\`, "\x00\x01\x02", "日本語", "\u2028"} {
 		got := string(appendJSONString(nil, s))
 		var back string

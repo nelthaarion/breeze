@@ -9,9 +9,10 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/nelthaarion/go-json-plus"
 )
 
 // PayloadCodec turns the payload and the metadata values of an execution into the bytes the
@@ -34,7 +35,7 @@ type PayloadCodec interface {
 	Decode(data []byte, into any) error
 }
 
-// JSONCodec is the default [PayloadCodec]: encoding/json.
+// JSONCodec is the default [PayloadCodec]: github.com/nelthaarion/go-json-plus.
 //
 // A value comes back as what JSON makes of it: a payload decodes into the struct a step asks
 // for, but a metadata value, whose type is not recorded, comes back as string, bool, float64

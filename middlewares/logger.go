@@ -420,7 +420,7 @@ const jsonHex = "0123456789abcdef"
 // appendJSONString appends s as a JSON string literal. It escapes what JSON requires
 // (quote, backslash, control characters) and replaces bytes that are not valid UTF-8
 // with U+FFFD, because a log line that is not valid JSON is worse than one with a
-// substituted character: the shipper drops it. Unlike encoding/json it leaves < > & as
+// substituted character: the shipper drops it. Unlike github.com/nelthaarion/go-json-plus it leaves < > & as
 // they are, since nothing here is embedded in HTML.
 func appendJSONString(b []byte, s string) []byte {
 	b = append(b, '"')

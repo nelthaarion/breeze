@@ -296,10 +296,17 @@ func wsRawHandshake(t *testing.T, addr, path string, extra map[string]string) (*
 
 	const key = "dGhlIHNhbXBsZSBub25jZQ==" // the RFC 6455 §1.3 example
 	var req strings.Builder
-	req.WriteString("GET " + path + " HTTP/1.1\r\nHost: " + addr + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
+	req.WriteString("GET ")
+	req.WriteString(path)
+	req.WriteString(" HTTP/1.1\r\nHost: ")
+	req.WriteString(addr)
+	req.WriteString("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
 	req.WriteString("Sec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n")
 	for k, v := range extra {
-		req.WriteString(k + ": " + v + "\r\n")
+		req.WriteString(k)
+		req.WriteString(": ")
+		req.WriteString(v)
+		req.WriteString("\r\n")
 	}
 	req.WriteString("\r\n")
 	if _, err := nc.Write([]byte(req.String())); err != nil {

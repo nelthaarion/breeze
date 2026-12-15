@@ -100,13 +100,14 @@ package diag
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nelthaarion/go-json-plus"
 )
 
 // Status is a subsystem's headline state.

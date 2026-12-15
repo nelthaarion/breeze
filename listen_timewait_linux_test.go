@@ -25,6 +25,7 @@ func hasTimeWaitOn(port int) bool {
 				return true
 			}
 		}
+		_ = sc.Err()
 		f.Close()
 	}
 	return false

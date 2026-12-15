@@ -5,13 +5,14 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"math"
 	"net"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/nelthaarion/go-json-plus"
 
 	"github.com/nelthaarion/gnetplus/v2"
 )
@@ -601,7 +602,7 @@ func (wc *WSConn) SendBinary(msg []byte) error {
 	return wc.Send(wsOpBinary, msg)
 }
 
-// SendJSON marshals v with encoding/json and sends it as a text message.
+// SendJSON marshals v with github.com/nelthaarion/go-json-plus and sends it as a text message.
 func (wc *WSConn) SendJSON(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {

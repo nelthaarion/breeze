@@ -1,6 +1,6 @@
 module github.com/nelthaarion/breeze/v2
 
-go 1.27.4
+go 1.27.	
 
 require (
 	github.com/andybalholm/brotli v1.3.0

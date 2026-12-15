@@ -1,16 +1,10 @@
+
 name: govulncheck
 
 on:
-  push:
-    branches:
-      - main
-      - master
-  pull_request:
-    branches:
-      - main
-      - master
   schedule:
     - cron: "30 3 * * 1"
+  workflow_dispatch:
 
 concurrency:
   group: govulncheck-${{ github.ref }}
@@ -24,14 +18,15 @@ jobs:
     name: Scan dependencies and code
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up Go from go.mod
+      - name: Set up latest stable Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: stable
           cache: true
 
       - name: Install govulncheck

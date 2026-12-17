@@ -9,11 +9,13 @@ for one.
 - [Quick start](#quick-start)
 - [What a handler is promised](#what-a-handler-is-promised)
 - [Options](#options)
+- [Inline execution](#inline-execution)
 - [Closing](#closing)
 - [Compression](#compression)
 - [Heartbeat and idle connections](#heartbeat-and-idle-connections)
 - [Security](#security)
 - [Hub, topics and prepared messages](#hub-topics-and-prepared-messages)
+- [Shutdown and diagnostics](#shutdown-and-diagnostics)
 - [Dialling out](#dialling-out)
 - [Behaviour reference](#behaviour-reference)
 - [Changes from earlier versions](#changes-from-earlier-versions)
@@ -75,6 +77,24 @@ The automatic `Pong` reply is sent at once whether or not you do.
 `Send` and the rest are safe from any goroutine. A send on a closed or closing connection returns
 `ErrWSConnClosed`.
 
+## Inline execution
+
+`WebSocket` and `WebSocketWithGuard` retain queued dispatch. Inline mode is explicitly per route:
+
+```go
+app.WebSocketInline("/fast", handler)
+app.WebSocketInlineWithGuard("/private", guard, handler)
+app.WebSocketWithOptions("/events", handler, breeze.WSOptions{
+	Inline: true, HandlerBudget: 200 * time.Microsecond,
+})
+```
+
+Inline callbacks run on the connection's gnet event loop, with no worker-pool hop. `SetInlineExecution` controls HTTP and does not select this mode. Guards and `OnUpgrade` still run on a worker. Close events originating elsewhere are returned to the connection's loop with `Wake`; callback ordering, panic containment, and Stop's inflight accounting are the same in both modes.
+
+**Inline callbacks must never block.** Do not wait for I/O, a channel, a lock, a database, or another goroutine, and do not call `runtime.Gosched`: one blocked callback stalls every connection on that loop. Stay within `HandlerBudget`. The budget only adds slow-callback count and maximum-duration diagnostics; it cannot interrupt Go code. Inbound decompression and UTF-8 checks also run inline, so queued mode is preferable for expensive compressed messages.
+
+Payload ownership is unchanged: a callback may retain it. There is no zero-copy payload mode. Public sends remain concurrency-safe `AsyncWrite` calls. Only automatic protocol responses written by the event loop itself can use direct `Conn.Write`, only on Unix, and only when no earlier AsyncWrite is pending; Windows and the pending-write case use the asynchronous fallback.
+
 ## Options
 
 `app.WebSocketWithOptions(path, handler, breeze.WSOptions{...})`. The zero value is exactly what
@@ -83,12 +103,20 @@ invalid value panics at registration, the way `http.Handle` does for a bad patte
 
 | Field | Default | |
 |---|---|---|
+| `Inline bool` | false | run callbacks on the connection's event loop; see the mandatory non-blocking contract above |
+| `HandlerBudget time.Duration` | 0 (off) | report inline callbacks slower than this budget; detection only, not cancellation |
 | `Guard func(*Context) bool` | none | runs before the upgrade with the request in hand; `false` → `401` |
 | `OnUpgrade func(*Context, *WSConn)` | none | runs once the handshake is accepted: read the query, a cookie or a header here and keep what you need with `SetUserData`. Runs on a worker, so it may block. Must not close the connection — use `Guard` to refuse |
 | `CheckOrigin func(*Context) bool` | none | `false` → `403`. `breeze.WSSameOrigin` accepts pages served from this host |
 | `AllowedOrigins []string` | none | the declarative form of `CheckOrigin`: exact origins (`https://app.example.com`), host patterns (`*.example.com`, `localhost:3000`) or `*`. A request with no `Origin` header (not a browser) is let through |
 | `Subprotocols []string` | none | in order of preference; the first the client also offered is selected |
 | `MaxMessageSize int` | 4 MiB | largest message after reassembly **and** decompression; more → close `1009` |
+| `MaxFragmentSize int` | `MaxMessageSize` | largest individual incoming frame; complete messages still obey `MaxMessageSize` |
+| `MaxCompressionRatio int` | 0 (unlimited) | largest inflated/compressed byte ratio per message; at least 1 when set; violations → `1009` |
+| `MaxConnections int` | 0 (unlimited) | per-route active connection cap; excess upgrades → HTTP `503` |
+| `MaxConnectionsPerIP int` | 0 (unlimited) | per-route cap by remote TCP IP, not a spoofable forwarding header |
+| `MaxTopicsPerConnection int` | 0 (unlimited) | maximum distinct subscriptions per connection; `Subscribe` returns false |
+| `MaxTopicSubscribers int` | 0 (unlimited) | maximum subscribers in one topic on that route; `Subscribe` returns false |
 | `AllowInvalidUTF8 bool` | false | turn off the UTF-8 check on text messages |
 | `EnableCompression bool` | false | offer `permessage-deflate` |
 | `CompressionLevel int` | `flate.DefaultCompression` | `-2`…`9`; `flate.BestSpeed` is the usual choice for a busy server |
@@ -96,7 +124,8 @@ invalid value panics at registration, the way `http.Handle` does for a bad patte
 | `PingInterval time.Duration` | 0 (none) | ping a connection that has been silent this long |
 | `IdleTimeout time.Duration` | 0 (never) | close a connection that has sent nothing for this long, with `1001` |
 | `CloseTimeout time.Duration` | 5 s | how long a closing handshake waits for the peer's Close |
-| `MaxBufferedAmount int` | 0 (unlimited) | most bytes held for a peer that is not reading; more → close `1008`, `ErrWSSlowConsumer` |
+| `MaxBufferedAmount int` | 0 (unlimited) | most bytes held for a peer that is not reading |
+| `OutboundPolicy` | `WSOutboundClose1008` | at the limit: close `1008`, close `1013`, or drop only the new frame |
 
 Two settings are limits you should choose deliberately. `MaxMessageSize` already had a value
 (4 MiB); `MaxBufferedAmount` is unlimited until you set it, and a server that broadcasts to
@@ -145,7 +174,9 @@ broadcast. Browsers, `gorilla/websocket` and `coder/websocket` all accept this.
   plain: compression is chosen per message.
 - `MaxMessageSize` bounds the **decompressed** size and is enforced while decoding, so a few
   kilobytes that expand to gigabytes are refused (`1009`) before they are built.
-- Decompression runs on a pool worker, not on the event loop.
+- `MaxCompressionRatio` optionally adds an independent inflated/compressed ratio cap; zero leaves
+  only the byte limit. `MaxFragmentSize` independently caps each compressed or plain input frame.
+- Decompression runs on a pool worker in queued mode and on the connection's event loop in inline mode.
 - A compressed text message is UTF-8 checked after it is inflated.
 
 ## Heartbeat and idle connections
@@ -167,14 +198,18 @@ server where no endpoint set either option.
 - **UTF-8** is checked on every text message, and on each fragment as it arrives, so a fragment that
   can never become valid fails the connection at once instead of after the rest has been buffered.
 - **Slow consumers.** `MaxBufferedAmount` bounds what the server holds for a peer that does not
-  read. Without it, one dead or hostile client subscribed to a busy broadcast grows the process
-  without limit.
+  read. `WSOutboundClose1008` retains the historical close; `WSOutboundClose1013` closes with
+  overload, and `WSOutboundDrop` returns `ErrWSOutboundDropped` without closing. Close policies
+  return `ErrWSSlowConsumer`. No policy waits for the peer.
 - A server never masks, a client must (and the server enforces it); masking keys come from
   `crypto/rand`.
 
 ## Hub, topics and prepared messages
 
-`*WSHub` is shared by every WebSocket route of an app.
+`*WSHub` is shared by every WebSocket route of an app. Its registry has 32 independently locked
+shards keyed by stable connection ID. `Count()` is an atomic O(1) read and `Lookup(id)` visits one
+shard. Mutations invalidate a versioned immutable fan-out snapshot; mutation-free broadcasts reuse
+it. `Connections()` still returns a caller-owned slice.
 
 ```go
 hub.Broadcast(breeze.WsOpText, msg)            // everyone
@@ -197,8 +232,10 @@ Message: func(c *breeze.WSConn, op byte, p []byte) {
 },
 ```
 
-`Publish`, `PublishExcept`, `PublishPrepared`, `Subscribers(topic)`, `Topics()`. A closing connection
-leaves all its topics by itself, and a topic with no subscribers is removed.
+`Publish`, `PublishExcept`, `PublishPrepared`, `Subscribers(topic)`, `Topics()`. `BroadcastTo` and
+`BroadcastToExcept` are the room-oriented aliases. A closing connection leaves all its topics by
+itself, and a topic with no subscribers is removed. `MaxTopicsPerConnection` and
+`MaxTopicSubscribers` reject excess subscriptions with `false`; zero is unlimited.
 
 **Prepared messages** make the encoding explicit when you send the same message more than once:
 
@@ -207,6 +244,12 @@ pm, _ := breeze.NewWSPreparedMessage(breeze.WsOpText, payload)
 hub.BroadcastPrepared(pm)
 conn.SendPrepared(pm)
 ```
+
+## Shutdown and diagnostics
+
+`app.Stop(ctx)` immediately refuses new connections, sends every WebSocket peer Close `1001` (going away), queues `OnClose` after the last ordered message, and waits for callback inflight accounting until the context expires. It then stops the listener and remaining sockets. The caller still owns and must separately shut down `app.Pool`.
+
+The `websocket` diagnostic reports live connections and per-route configuration/activity, including inline slow callbacks, handler panics, outbound drops/closes, topic and admission rejections, inflate-limit rejections, pings, idle closes, negotiated compression/subprotocols, protocol errors, oversized messages, and graceful drains. Durations are nanoseconds. Counters are process-local operational observations, not kernel CPU-cycle measurements.
 
 ## Dialling out
 
@@ -230,7 +273,7 @@ connection; it is meant for tens or hundreds of peers.
 |---|---|
 | Handshake | `GET`, `Upgrade: websocket`, `Connection: Upgrade`, version 13, a 16-byte base64 key; otherwise `400`/`405`/`426` |
 | Frames | every length encoding; client frames must be masked; RSV bits and reserved opcodes are errors; control frames ≤ 125 bytes and never fragmented |
-| Fragmentation | unlimited fragments up to `MaxMessageSize`; control frames may interleave; a new data frame inside a fragmented message is `1002` |
+| Fragmentation | `MaxFragmentSize` caps each frame; reassembly is capped by `MaxMessageSize`; control frames may interleave; a new data frame inside a fragmented message is `1002` |
 | Close codes accepted | 1000–1003, 1007–1014, 3000–4999; others → `1002` |
 | Close codes defined | `WsCloseNormalClosure` … `WsCloseBadGateway` (1000–1014) |
 | Extensions | `permessage-deflate` (no context takeover) |
@@ -238,7 +281,10 @@ connection; it is meant for tens or hundreds of peers.
 The behaviours above are covered by tests that drive the server with a hand-written client, so
 they run in `go test` with nothing to install: `websocket_conformance_test.go`,
 `websocket_deflate_test.go`, `websocket_options_test.go`, `websocket_hub_test.go`,
-`websocket_client_conformance_test.go`, and fuzz targets in `websocket_frame_test.go`.
+`websocket_client_conformance_test.go`, and fuzz targets in `websocket_frame_test.go`. Inline and
+queued ordering/shutdown tests are in `websocket_inline_test.go`; shard, limit, and ratio tests are
+in `websocket_v2_test.go`. Fan-out benchmarks use a no-op transport and measure hub CPU/allocation,
+not network throughput; echo and Ping/Pong benchmarks use real loopback sockets.
 
 ## Changes from earlier versions
 

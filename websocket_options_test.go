@@ -424,6 +424,14 @@ func TestInvalidOptionsPanicAtRegistration(t *testing.T) {
 		"negative IdleTimeout":          {IdleTimeout: -time.Second},
 		"negative CloseTimeout":         {CloseTimeout: -time.Second},
 		"negative MaxBufferedAmount":    {MaxBufferedAmount: -1},
+		"negative MaxFragmentSize":      {MaxFragmentSize: -1},
+		"negative MaxCompressionRatio":  {MaxCompressionRatio: -1},
+		"negative MaxConnections":       {MaxConnections: -1},
+		"negative MaxConnectionsPerIP":  {MaxConnectionsPerIP: -1},
+		"negative topic limit":          {MaxTopicsPerConnection: -1},
+		"negative subscriber limit":     {MaxTopicSubscribers: -1},
+		"negative HandlerBudget":        {HandlerBudget: -time.Second},
+		"invalid outbound policy":       {OutboundPolicy: 99},
 		"compression level too high":    {EnableCompression: true, CompressionLevel: 10},
 		"compression level too low":     {EnableCompression: true, CompressionLevel: -3},
 		"negative compression cutoff":   {EnableCompression: true, CompressionThreshold: -1},
@@ -450,6 +458,7 @@ func TestInvalidOptionsPanicAtRegistration(t *testing.T) {
 	app.WebSocketWithOptions("/b", wsEchoHandler(), WSOptions{EnableCompression: true, CompressionLevel: -2})
 	app.WebSocketWithOptions("/c", wsEchoHandler(), WSOptions{EnableCompression: true, CompressionLevel: 9})
 	app.WebSocketWithOptions("/d", wsEchoHandler(), WSOptions{Subprotocols: []string{"a.b-c_d", "x+y"}, AllowedOrigins: []string{"*.example.com"}})
+	app.WebSocketWithOptions("/e", wsEchoHandler(), WSOptions{MaxCompressionRatio: 1, MaxFragmentSize: 1, MaxConnections: 1, MaxConnectionsPerIP: 1, MaxTopicsPerConnection: 1, MaxTopicSubscribers: 1, HandlerBudget: time.Second})
 }
 
 // ─── The connection API ──────────────────────────────────────────────────────

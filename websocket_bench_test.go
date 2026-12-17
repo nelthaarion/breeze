@@ -78,7 +78,7 @@ func BenchmarkUTF8CheckOfAMessage(b *testing.B) {
 
 // BenchmarkHubBroadcast sends one 100-byte message to N registered connections.
 func BenchmarkHubBroadcast(b *testing.B) {
-	for _, n := range []int{10, 1000, 10000} {
+	for _, n := range []int{1, 10, 100, 1000, 10000} {
 		h := newWSHub(nil)
 		for i := 0; i < n; i++ {
 			h.register(&WSConn{conn: wsNopConn{}})
@@ -93,7 +93,88 @@ func BenchmarkHubBroadcast(b *testing.B) {
 	}
 }
 
-// wsBenchPort walks a range of ports for benchmark servers.
+// BenchmarkWSEchoConnections measures one real loopback echo on every client in
+// one batch. Connection setup and teardown are outside the timed region. With
+// -benchtime=1x, ns/op is the whole N-message batch, not a per-message latency.
+func BenchmarkWSEchoConnections(b *testing.B) {
+	for _, inline := range []bool{false, true} {
+		mode := "queued"
+		if inline {
+			mode = "inline"
+		}
+		for _, n := range []int{1, 100, 10000} {
+			b.Run(fmt.Sprintf("%s/%dconns", mode, n), func(b *testing.B) {
+				port := wsBenchPort(b)
+				app := New(NewRouter(), NewEventLoopWorkerPool(runtime.NumCPU()))
+				app.WebSocketWithOptions("/ws", wsEchoHandler(), WSOptions{Inline: inline})
+				app.initShutdownState()
+				runErr := make(chan error, 1)
+				go func() { runErr <- app.RunOn("127.0.0.1", port, false) }()
+				defer func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					_ = app.Stop(ctx)
+					app.Pool.Shutdown(ctx)
+				}()
+				select {
+				case <-app.booted:
+				case err := <-runErr:
+					b.Fatal(err)
+				case <-time.After(20 * time.Second):
+					b.Fatal("connection benchmark server did not boot")
+				}
+
+				type benchClient struct {
+					nc net.Conn
+					br *bufio.Reader
+				}
+				clients := make([]benchClient, 0, n)
+				defer func() {
+					for _, client := range clients {
+						_ = client.nc.Close()
+					}
+				}()
+				addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+				for i := 0; i < n; i++ {
+					nc, err := net.DialTimeout("tcp", addr, 20*time.Second)
+					if err != nil {
+						b.Fatalf("dial %d/%d: %v", i, n, err)
+					}
+					fmt.Fprintf(nc, "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+						"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+					br := bufio.NewReader(nc)
+					for {
+						line, err := br.ReadString('\n')
+						if err != nil {
+							b.Fatalf("handshake %d/%d: %v", i, n, err)
+						}
+						if line == "\r\n" {
+							break
+						}
+					}
+					clients = append(clients, benchClient{nc: nc, br: br})
+				}
+
+				wire := buildWSFrameMasked(wsOpBinary, bytes.Repeat([]byte("e"), 32))
+				sink := make([]byte, len(buildWSFrame(wsOpBinary, make([]byte, 32))))
+				b.SetBytes(int64(32 * n))
+				b.ResetTimer()
+				for iteration := 0; iteration < b.N; iteration++ {
+					for _, client := range clients {
+						if _, err := client.nc.Write(wire); err != nil {
+							b.Fatal(err)
+						}
+						if _, err := io.ReadFull(client.br, sink); err != nil {
+							b.Fatal(err)
+						}
+					}
+				}
+				b.StopTimer()
+			})
+		}
+	}
+}
+
 var wsBenchPortSeq atomic.Int32
 
 func wsBenchPort(b *testing.B) int {
@@ -113,26 +194,39 @@ func wsBenchPort(b *testing.B) int {
 // BenchmarkWSEcho measures a whole server round trip over loopback: a masked frame in,
 // the same message echoed back by a handler. depth is how many messages are in flight
 // at once — 1 is latency, 64 is closer to throughput.
-func BenchmarkWSEcho(b *testing.B) {
-	for _, size := range []int{32, 1024} {
+func BenchmarkWSEcho(b *testing.B)       { benchmarkWSEcho(b, false) }
+func BenchmarkWSEchoInline(b *testing.B) { benchmarkWSEcho(b, true) }
+
+func benchmarkWSEcho(b *testing.B, inline bool) {
+	for _, size := range []int{32, 1024, 65536} {
 		for _, depth := range []int{1, 64} {
 			b.Run(fmt.Sprintf("%dB/depth%d", size, depth), func(b *testing.B) {
 				port := wsBenchPort(b)
 				app := New(NewRouter(), NewEventLoopWorkerPool(runtime.NumCPU()))
-				app.WebSocket("/ws", &WSHandlerFunc{
+				app.WebSocketWithOptions("/ws", &WSHandlerFunc{
 					Message: func(c *WSConn, op byte, p []byte) { _ = c.Send(op, p) },
-				})
-				go func() { _ = app.Run(port, false) }()
+				}, WSOptions{Inline: inline})
+				app.initShutdownState()
+				runErr := make(chan error, 1)
+				go func() { runErr <- app.RunOn("127.0.0.1", port, false) }()
+				select {
+				case <-app.booted:
+				case err := <-runErr:
+					b.Fatalf("WebSocket benchmark server: %v", err)
+				case <-time.After(20 * time.Second):
+					b.Fatal("WebSocket benchmark server did not boot")
+				}
 				defer func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					_ = app.Stop(ctx)
+					app.Pool.Shutdown(ctx)
 				}()
 
 				var nc net.Conn
 				var err error
 				addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-				for i := 0; i < 500; i++ {
+				for i := 0; i < 2000; i++ {
 					if nc, err = net.Dial("tcp", addr); err == nil {
 						break
 					}

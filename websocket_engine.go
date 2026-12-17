@@ -67,6 +67,9 @@ type wsConnState struct {
 	// gone. Input arriving afterwards is discarded.
 	finished atomic.Bool
 
+	remoteIP string
+	admitted atomic.Bool
+
 	// mu guards the close handshake: the code and reason this side asked for, and
 	// the timer that bounds the wait for the peer's answer.
 	mu          sync.Mutex
@@ -206,6 +209,7 @@ type wsDispatchQueue struct {
 	st      *wsConnState
 	handler WSHandler
 	pool    *WorkerPool
+	inline  bool
 
 	// inflight is the server's shutdown counter, or nil for a queue with no
 	// server behind it. A live drain is work Stop has to wait for: it is how
@@ -280,7 +284,7 @@ func (q *wsDispatchQueue) release() {
 	}
 	q.held = false
 	q.mu.Unlock()
-	q.startDrain()
+	q.startDrain(false)
 }
 
 // push appends an event and starts a drain if none is running.
@@ -289,6 +293,16 @@ func (q *wsDispatchQueue) release() {
 // close the connection. Called from the event loop, so it never blocks: applying
 // backpressure by waiting here would stall every other connection on that loop.
 func (q *wsDispatchQueue) push(ev wsEvent) bool {
+	return q.pushMode(ev, false)
+}
+
+// pushOnLoop is push from the connection's gnet event-loop callback. Only this
+// form may drain an inline queue synchronously.
+func (q *wsDispatchQueue) pushOnLoop(ev wsEvent) bool {
+	return q.pushMode(ev, true)
+}
+
+func (q *wsDispatchQueue) pushMode(ev wsEvent, onLoop bool) bool {
 	q.mu.Lock()
 	if q.sealed {
 		q.mu.Unlock()
@@ -322,13 +336,13 @@ func (q *wsDispatchQueue) push(ev wsEvent) bool {
 		if q.inflight != nil {
 			q.inflight.Add(1)
 		}
-		q.startDrain()
+		q.startDrain(onLoop)
 	}
 	return true
 }
 
-// startDrain runs a drain on the worker pool, falling back to a goroutine when
-// the pool will not take it.
+// startDrain runs an inline drain on the owning event loop, or a queued drain on
+// the worker pool with a goroutine fallback when the pool will not take it.
 //
 // The fallback is not a nicety. A dropped drain is not like a dropped task: this
 // queue has already set running, so no later push will start another consumer,
@@ -340,7 +354,31 @@ func (q *wsDispatchQueue) push(ev wsEvent) bool {
 // A goroutine consumer is as correct as a pool worker here: what preserves order
 // is that there is exactly one drain, not where it runs — which is also why the
 // no-pool path below has always been a goroutine.
-func (q *wsDispatchQueue) startDrain() {
+func (q *wsDispatchQueue) startDrain(onLoop bool) {
+	if q.inline {
+		if onLoop {
+			q.drain()
+			return
+		}
+		// Close and connect can originate on the upgrade, shutdown, or timer
+		// goroutine. Wake runs this callback on the connection's own loop, so an
+		// inline handler never runs concurrently with traffic for that connection.
+		if c, ok := q.wc.conn.(interface {
+			Wake(gnetplus.AsyncCallback) error
+		}); ok {
+			err := c.Wake(func(gnetplus.Conn, error) error {
+				q.drain()
+				return nil
+			})
+			if err == nil {
+				return
+			}
+		}
+		// A loop already torn down cannot accept Wake. Retain the ordered-queue
+		// fallback and, crucially, release Stop's inflight reference.
+		go q.drain()
+		return
+	}
 	if q.pool != nil && q.pool.SubmitErr(q.drain) == nil {
 		return
 	}
@@ -397,8 +435,25 @@ func (q *wsDispatchQueue) drain() {
 // The message matches WorkerPool's own, since this is the same class of event and
 // an operator grepping for it should find both.
 func (q *wsDispatchQueue) call(ev wsEvent) {
+	var budget time.Duration
+	var started time.Time
+	if q.inline && q.st != nil && q.st.route != nil {
+		budget = q.st.route.handlerBudget
+		if budget > 0 {
+			started = time.Now()
+		}
+	}
 	defer func() {
+		if budget > 0 {
+			elapsed := time.Since(started)
+			if elapsed > budget && q.wc.hub != nil {
+				q.wc.hub.recordSlowHandler(elapsed)
+			}
+		}
 		if r := recover(); r != nil {
+			if q.wc.hub != nil {
+				q.wc.hub.handlerPanics.Add(1)
+			}
 			fmt.Printf("[Breeze][WebSocket][PANIC] %v\n%s\n", r, debug.Stack())
 		}
 	}()
@@ -423,20 +478,22 @@ func (q *wsDispatchQueue) call(ev wsEvent) {
 
 // message delivers one data message, inflating it first when it arrived compressed.
 //
-// Inflating happens here, on a pool worker, and not on the event loop: it can cost
-// milliseconds for a large message, and the loop serves every other connection on
-// its reactor. The queue is per connection and single-consumer, so doing it here
-// keeps this connection's messages in order too.
+// Inflating happens on the queue's drain: a pool worker in queued mode, or the
+// connection's event loop when the route explicitly opts into inline execution.
+// The queue is per connection and single-consumer, so message order is preserved.
 func (q *wsDispatchQueue) message(ev wsEvent) {
 	if q.failed {
 		return
 	}
 	payload := ev.payload
 	if ev.deflate {
-		out, err := wsInflate(payload, q.st.maxPayload)
+		out, err := wsInflateWithRatio(payload, q.st.maxPayload, q.st.route.inflateRatio)
 		if err != nil {
 			q.failed = true
 			if errors.Is(err, errWSInflateTooLarge) {
+				if q.wc.hub != nil {
+					q.wc.hub.inflateRejected.Add(1)
+				}
 				q.wc.Close(WsCloseMessageTooBig, "message too large")
 			} else {
 				q.wc.Close(WsCloseInvalidFramePayloadData, "invalid compressed data")
@@ -507,6 +564,9 @@ func (s *Breeze) initWS() {
 	if s.wsHandlers == nil {
 		s.wsHandlers = make(map[string]WSHandler)
 	}
+	if s.wsRoutes == nil {
+		s.wsRoutes = make(map[string]*wsRoute)
+	}
 }
 
 // WebSocket registers a WebSocket endpoint at the given path and returns
@@ -514,6 +574,18 @@ func (s *Breeze) initWS() {
 // subsequent WebSocket routes.
 func (s *Breeze) WebSocket(path string, handler WSHandler) *WSHub {
 	return s.WebSocketWithOptions(path, handler, WSOptions{})
+}
+
+// WebSocketInline registers an endpoint whose callbacks run on its event loop.
+// See WSOptions.Inline for the mandatory non-blocking handler contract. The guard
+// and HTTP upgrade still run on a worker, as they do for every WebSocket route.
+func (s *Breeze) WebSocketInline(path string, handler WSHandler) *WSHub {
+	return s.WebSocketWithOptions(path, handler, WSOptions{Inline: true})
+}
+
+// WebSocketInlineWithGuard is WebSocketInline with a pre-upgrade HTTP guard.
+func (s *Breeze) WebSocketInlineWithGuard(path string, guard func(*Context) bool, handler WSHandler) *WSHub {
+	return s.WebSocketWithOptions(path, handler, WSOptions{Inline: true, Guard: guard})
 }
 
 // WebSocketWithGuard registers a WebSocket endpoint with an optional HTTP
@@ -533,6 +605,7 @@ func (s *Breeze) WebSocketWithOptions(path string, handler WSHandler, opts WSOpt
 	route := newWSRoute(handler, opts)
 	s.initWS()
 	s.wsHandlers[path] = handler
+	s.wsRoutes[path] = route
 	// upgradeHandler reads from the route it is given, so each registration is
 	// independent.
 	// We always append to the router; Find() returns the first match, so only
@@ -624,6 +697,24 @@ func (s *Breeze) upgradeHandler(path string, route *wsRoute) HandlerFunc {
 			return ctx.WriteString("Forbidden: origin not allowed")
 		}
 
+		remoteIP := wsRemoteIP(ctx.RemoteAddr())
+		allowed, ipLimited := route.admit(remoteIP)
+		if !allowed {
+			if ipLimited {
+				s.wsHub.ipRejected.Add(1)
+			} else {
+				s.wsHub.routeRejected.Add(1)
+			}
+			ctx.Status(503)
+			return ctx.WriteString("Service Unavailable: WebSocket connection limit")
+		}
+		admissionInstalled := false
+		defer func() {
+			if !admissionInstalled {
+				route.release(remoteIP)
+			}
+		}()
+
 		subprotocol := route.selectSubprotocol(req.Header["sec-websocket-protocol"])
 		var (
 			deflate    *wsDeflateConfig
@@ -631,16 +722,21 @@ func (s *Breeze) upgradeHandler(path string, route *wsRoute) HandlerFunc {
 		)
 		if route.deflate != nil && negotiateWSDeflate(req.Header["sec-websocket-extensions"]) {
 			deflate, extensions = route.deflate, wsDeflateResponse
+			s.wsHub.deflateNegotiated.Add(1)
+		}
+		if subprotocol != "" {
+			s.wsHub.subprotocols.Add(1)
 		}
 
 		wc := &WSConn{
-			conn:        ctx.Conn,
-			hub:         s.wsHub,
-			id:          wsConnSeq.Add(1),
-			subprotocol: subprotocol,
-			deflate:     deflate,
-			maxBuffered: route.maxBuffered,
-			remote:      ctx.RemoteAddr(),
+			conn:           ctx.Conn,
+			hub:            s.wsHub,
+			id:             wsConnSeq.Add(1),
+			subprotocol:    subprotocol,
+			deflate:        deflate,
+			maxBuffered:    route.maxBuffered,
+			outboundPolicy: route.opts.OutboundPolicy,
+			remote:         ctx.RemoteAddr(),
 		}
 		state := &wsConnState{
 			s:          s,
@@ -648,7 +744,9 @@ func (s *Breeze) upgradeHandler(path string, route *wsRoute) HandlerFunc {
 			wc:         wc,
 			route:      route,
 			maxPayload: route.maxPayload,
+			remoteIP:   remoteIP,
 		}
+		state.admitted.Store(true)
 		state.lastRecv.Store(time.Now().UnixNano())
 		state.dispatch = &wsDispatchQueue{
 			wc:       wc,
@@ -656,6 +754,7 @@ func (s *Breeze) upgradeHandler(path string, route *wsRoute) HandlerFunc {
 			handler:  handler,
 			pool:     s.Pool,
 			inflight: &s.inflight,
+			inline:   route.opts.Inline,
 		}
 		wc.state = state
 
@@ -674,6 +773,7 @@ func (s *Breeze) upgradeHandler(path string, route *wsRoute) HandlerFunc {
 		s.wsConns.Store(state.fd, state)
 		s.wsCount.Add(1)
 		s.wsHub.register(wc)
+		admissionInstalled = true
 
 		// Send 101 Switching Protocols — suppress normal response path.
 		// The write is queued on the event loop; a failure here means the
@@ -765,11 +865,14 @@ func (s *Breeze) handleWSTraffic(c gnetplus.Conn, state *wsConnState) gnetplus.A
 
 frames:
 	for len(buf) > 0 {
-		frame, consumed := parseWSFrameOpts(buf, state.maxPayload, true, allowRSV1)
+		frame, consumed := parseWSFrameOpts(buf, route.maxFragment, true, allowRSV1)
 		if consumed < 0 {
 			code, reason := uint16(WsCloseProtocolError), "protocol error"
 			if consumed == wsParseTooBig {
+				s.wsHub.messageTooBig.Add(1)
 				code, reason = WsCloseMessageTooBig, "message too large"
+			} else {
+				s.wsHub.protocolErrors.Add(1)
 			}
 			wc.Close(code, reason) // a no-op if this side is already closing
 			state.goDeaf()
@@ -788,9 +891,13 @@ frames:
 			payload := frame.payload
 			frame.release()
 			if !closing {
-				_ = wc.write(buildWSFrame(wsOpPong, payload))
+				if route.opts.Inline {
+					_ = wc.writeOnLoop(buildWSFrame(wsOpPong, payload))
+				} else {
+					_ = wc.write(buildWSFrame(wsOpPong, payload))
+				}
 				if route.wantPing {
-					state.dispatch.push(wsEvent{kind: wsEvPing, payload: payload})
+					state.dispatch.pushOnLoop(wsEvent{kind: wsEvPing, payload: payload})
 				}
 			}
 
@@ -801,7 +908,7 @@ frames:
 			payload := frame.payload
 			frame.release()
 			if !closing && route.wantPong {
-				state.dispatch.push(wsEvent{kind: wsEvPong, payload: payload})
+				state.dispatch.pushOnLoop(wsEvent{kind: wsEvPong, payload: payload})
 			}
 
 		case wsOpClose:
@@ -840,6 +947,11 @@ frames:
 				continue // this side has sent Close; data is no longer wanted
 			}
 			if code, reason := state.onData(frame); code != 0 {
+				if code == WsCloseMessageTooBig {
+					s.wsHub.messageTooBig.Add(1)
+				} else {
+					s.wsHub.protocolErrors.Add(1)
+				}
 				wc.Close(code, reason)
 			}
 
@@ -897,7 +1009,7 @@ func (s *Breeze) scanDeaf(c gnetplus.Conn, state *wsConnState, raw []byte) {
 // finishWS ends a connection whose closing handshake is complete: the handler is
 // told, the registry entry is dropped and the socket is closed.
 func (s *Breeze) finishWS(c gnetplus.Conn, state *wsConnState, code uint16, reason string) {
-	s.cleanupWS(state.fd, state.wc, state, code, reason)
+	s.cleanupWSOnLoop(state.fd, state.wc, state, code, reason)
 	_ = c.Close()
 }
 
@@ -1003,7 +1115,7 @@ func (st *wsConnState) checkFragUTF8() (uint16, string) {
 // that has outrun its handler by wsDispatchQueueDepth messages is better told than
 // quietly given a stream with holes in it.
 func (st *wsConnState) deliver(opcode byte, payload []byte, compressed bool) {
-	if st.dispatch.push(wsEvent{kind: wsEvMessage, opcode: opcode, payload: payload, deflate: compressed}) {
+	if st.dispatch.pushOnLoop(wsEvent{kind: wsEvMessage, opcode: opcode, payload: payload, deflate: compressed}) {
 		return
 	}
 	st.wc.Close(WsCloseMessageTooBig, "receive queue full")
@@ -1028,12 +1140,28 @@ func (st *wsConnState) deliver(opcode byte, payload []byte, compressed bool) {
 // reach handleWSTraffic, which discards them. OnClose removes it (dropWSConn), and
 // every caller of cleanupWS closes the socket, so one always follows.
 func (s *Breeze) cleanupWS(fd int, wc *WSConn, state *wsConnState, code uint16, reason string) {
+	s.cleanupWSMode(fd, wc, state, code, reason, false)
+}
+
+func (s *Breeze) cleanupWSOnLoop(fd int, wc *WSConn, state *wsConnState, code uint16, reason string) {
+	s.cleanupWSMode(fd, wc, state, code, reason, true)
+}
+
+func (s *Breeze) cleanupWSMode(fd int, wc *WSConn, state *wsConnState, code uint16, reason string, onLoop bool) {
 	wc.closed.Store(true)
 	state.finish()
+	if state.admitted.Swap(false) {
+		state.route.release(state.remoteIP)
+	}
 	s.wsHub.unregister(wc)
 	// push seals the queue, so this is idempotent for the same reason: the first
 	// close event wins and the rest are moot.
-	state.dispatch.push(wsEvent{kind: wsEvClose, code: code, reason: reason})
+	ev := wsEvent{kind: wsEvClose, code: code, reason: reason}
+	if onLoop {
+		state.dispatch.pushOnLoop(ev)
+	} else {
+		state.dispatch.push(ev)
+	}
 }
 
 // dropWSConn removes a connection's registry entry, once its socket is closed.
@@ -1090,9 +1218,11 @@ func (s *Breeze) sweepWS(now int64) {
 			if now-ref >= r.pingEvery {
 				st.lastPing.Store(now)
 				_ = wc.conn.AsyncWrite(wsPingFrame, nil)
+				s.wsHub.pingsSent.Add(1)
 			}
 		}
 		if r.idleTimeout > 0 && now-last > r.idleTimeout+tick {
+			s.wsHub.idleClosed.Add(1)
 			wc.closeNow(WsCloseGoingAway, "idle timeout")
 		}
 		return true
@@ -1132,6 +1262,7 @@ func headerHasToken(value, wanted string) bool {
 type wsHubFields struct {
 	wsHub      *WSHub
 	wsHandlers map[string]WSHandler
+	wsRoutes   map[string]*wsRoute
 	wsConns    sync.Map // fd(int) → *wsConnState
 
 	// wsCount is the number of entries in wsConns, maintained alongside it so

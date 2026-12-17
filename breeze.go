@@ -892,7 +892,7 @@ func (s *Breeze) OnClose(c gnetplus.Conn, err error) gnetplus.Action {
 	// this side closed with if it did, and otherwise 1006 — no Close frame arrived.
 	if state, ok := s.isWSConn(fd); ok {
 		code, reason := state.closeInfo()
-		s.cleanupWS(fd, state.wc, state, code, reason)
+		s.cleanupWSOnLoop(fd, state.wc, state, code, reason)
 		s.dropWSConn(fd, state)
 	}
 

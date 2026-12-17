@@ -431,6 +431,9 @@ func (s *Breeze) closeWebSockets() {
 	if s.wsCount.Load() == 0 {
 		return
 	}
+	if s.wsHub != nil {
+		s.wsHub.shutdownDrains.Add(1)
+	}
 	s.wsConns.Range(func(key, value any) bool {
 		fd, okFD := key.(int)
 		state, okState := value.(*wsConnState)

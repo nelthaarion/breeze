@@ -359,10 +359,43 @@ func (s *Breeze) webSocketProbe() diag.Report {
 	sort.Strings(paths)
 
 	live := s.wsHub.Count()
+	routes := make([]map[string]any, 0, len(paths))
+	for _, path := range paths {
+		r := s.wsRoutes[path]
+		if r == nil {
+			continue
+		}
+		routes = append(routes, map[string]any{
+			"path": path, "inline": r.opts.Inline, "active": r.active.Load(),
+			"accepted": r.accepted.Load(), "rejected_route": r.rejectedRoute.Load(),
+			"rejected_ip": r.rejectedIP.Load(), "max_connections": r.opts.MaxConnections,
+			"max_connections_per_ip": r.opts.MaxConnectionsPerIP,
+			"max_message_size":       r.maxPayload, "max_fragment_size": r.maxFragment,
+			"max_compression_ratio": r.inflateRatio,
+		})
+	}
 	return diag.OK(fmt.Sprintf("%d live connection(s) across %d endpoint(s)", live, len(paths)),
 		map[string]any{
-			"connections": live,
-			"endpoints":   paths,
+			"connections": live, "endpoints": paths, "routes": routes,
+			"slow_handlers": s.wsHub.slowHandlers.Load(), "slow_handler_max_ns": s.wsHub.slowHandlerMax.Load(),
+			"handler_panics":                  s.wsHub.handlerPanics.Load(),
+			"outbound_dropped":                s.wsHub.outboundDropped.Load(),
+			"outbound_closed_1008":            s.wsHub.outboundClosed1008.Load(),
+			"outbound_closed_1013":            s.wsHub.outboundClosed1013.Load(),
+			"topic_limit_rejected":            s.wsHub.topicLimitRejected.Load(),
+			"connection_topic_limit_rejected": s.wsHub.connLimitRejected.Load(),
+			"route_limit_rejected":            s.wsHub.routeRejected.Load(),
+			"ip_limit_rejected":               s.wsHub.ipRejected.Load(),
+			"inflate_limit_rejected":          s.wsHub.inflateRejected.Load(),
+			"pings_sent":                      s.wsHub.pingsSent.Load(),
+			"idle_closed":                     s.wsHub.idleClosed.Load(),
+			"deflate_negotiated":              s.wsHub.deflateNegotiated.Load(),
+			"subprotocol_negotiated":          s.wsHub.subprotocols.Load(),
+			"protocol_errors":                 s.wsHub.protocolErrors.Load(),
+			"message_too_big":                 s.wsHub.messageTooBig.Load(),
+			"shutdown_drains":                 s.wsHub.shutdownDrains.Load(),
+			"registry_shards":                 wsHubShardCount,
+			"topics":                          len(s.wsHub.Topics()),
 		})
 }
 

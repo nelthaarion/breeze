@@ -7,6 +7,7 @@
 /.idea/vcs.xml
 /.idea/.gitignore
 /cmd/webframework
+/docs/websocket-evidence/
 *.diff
 *.test
 *.bak

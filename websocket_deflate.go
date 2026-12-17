@@ -343,6 +343,15 @@ var wsFlateReaderPool sync.Pool
 // does not keep the last message's payload alive.
 var wsEmptyInflateSource = &wsInflateSource{}
 
+// wsInflateWithRatio applies both independent output limits. The multiplication
+// is done only when it cannot exceed the byte limit, so it cannot overflow.
+func wsInflateWithRatio(src []byte, limit, ratio int) ([]byte, error) {
+	if ratio > 0 && len(src) > 0 && int64(len(src)) <= int64(limit)/int64(ratio) {
+		limit = len(src) * ratio
+	}
+	return wsInflate(src, limit)
+}
+
 // wsInflate decompresses one permessage-deflate message body.
 //
 // limit bounds the OUTPUT, not the input. A few kilobytes of deflate can describe

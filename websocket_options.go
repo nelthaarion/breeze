@@ -11,9 +11,12 @@ package breeze
 import (
 	"compress/flate"
 	"fmt"
+	"net"
 	"net/url"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,9 +26,37 @@ import (
 // a round trip.
 const wsDefaultCloseTimeout = 5 * time.Second
 
+// WSOutboundPolicy selects what happens when MaxBufferedAmount would be exceeded.
+type WSOutboundPolicy uint8
+
+const (
+	// WSOutboundClose1008 preserves the historical policy: fail the slow peer.
+	WSOutboundClose1008 WSOutboundPolicy = iota
+	// WSOutboundDrop rejects only the new frame; the connection remains open.
+	WSOutboundDrop
+	// WSOutboundClose1013 tells the peer that the server is overloaded (1013).
+	WSOutboundClose1013
+)
+
 // WSOptions configures one WebSocket endpoint. The zero value reproduces what
 // [Breeze.WebSocket] always did.
 type WSOptions struct {
+	// Inline delivers this endpoint's callbacks directly on its gnet event loop,
+	// without a worker-pool hop. It is opt-in and independent of the HTTP-wide
+	// SetInlineExecution switch. Inline callbacks must never block, wait on a lock
+	// or channel, perform I/O, or call runtime.Gosched: doing so stalls every
+	// connection assigned to that loop. Keep each callback within HandlerBudget.
+	// Payload ownership is unchanged: a callback may retain its payload. Public
+	// Send remains asynchronous and safe from any goroutine; only protocol frames
+	// written by the event loop itself use gnet's direct, non-concurrent Write.
+	Inline bool
+
+	// HandlerBudget enables slow-callback diagnostics for an Inline endpoint.
+	// A callback that takes longer is counted in the WebSocket diagnostic together
+	// with the longest observed callback. It is a detector, not a deadline: Go
+	// cannot safely interrupt application code. Zero disables the measurement.
+	HandlerBudget time.Duration
+
 	// Guard runs before the upgrade, with the original HTTP request still
 	// available, so authentication and authorization can be enforced. A false
 	// return sends HTTP 401 and does not upgrade the connection.
@@ -68,6 +99,26 @@ type WSOptions struct {
 	// 4 MiB, the limit this endpoint always had.
 	MaxMessageSize int
 
+	// MaxFragmentSize caps each incoming frame before reassembly. Zero uses
+	// MaxMessageSize. The complete message remains subject to MaxMessageSize.
+	MaxFragmentSize int
+
+	// MaxCompressionRatio caps inflated_bytes/compressed_bytes for one compressed
+	// message, providing an early zip-bomb bound in addition to MaxMessageSize.
+	// Zero disables the ratio check. Values must be at least 1 when set.
+	MaxCompressionRatio int
+
+	// MaxConnections and MaxConnectionsPerIP bound accepted connections for this
+	// route. Excess upgrades receive HTTP 503 and are not registered. Zero is
+	// unlimited. The IP is the remote TCP address, not a spoofable HTTP header.
+	MaxConnections      int
+	MaxConnectionsPerIP int
+
+	// MaxTopicsPerConnection and MaxTopicSubscribers bound subscription state.
+	// Subscribe returns false at a limit. Zero preserves the unlimited default.
+	MaxTopicsPerConnection int
+	MaxTopicSubscribers    int
+
 	// AllowInvalidUTF8 turns off the check that a text message is valid UTF-8. RFC
 	// 6455 requires the check and fails the connection with 1007 when it does not
 	// hold, so the default is to perform it; the cost is a pass over each text
@@ -109,10 +160,13 @@ type WSOptions struct {
 	CloseTimeout time.Duration
 
 	// MaxBufferedAmount is the most bytes the server will hold for a peer that is
-	// not reading. A send that would exceed it closes the connection with 1008 and
-	// returns [ErrWSSlowConsumer]. Zero is unlimited, and turns off the accounting
-	// that enforces it.
+	// not reading. Zero is unlimited and turns off the accounting. The default
+	// policy closes with 1008 and returns ErrWSSlowConsumer.
 	MaxBufferedAmount int
+
+	// OutboundPolicy selects drop, close 1008, or close 1013 at the buffered-byte
+	// limit. Its zero value preserves close 1008.
+	OutboundPolicy WSOutboundPolicy
 }
 
 // wsRoute is a WSOptions resolved once at registration, so the upgrade path and
@@ -121,13 +175,23 @@ type wsRoute struct {
 	handler WSHandler
 	opts    WSOptions
 
-	maxPayload   int
-	checkUTF8    bool
-	deflate      *wsDeflateConfig // nil: compression is not offered
-	pingEvery    int64            // nanoseconds; 0 off
-	idleTimeout  int64            // nanoseconds; 0 off
-	closeTimeout time.Duration
-	maxBuffered  int64
+	maxPayload    int
+	maxFragment   int
+	inflateRatio  int
+	checkUTF8     bool
+	deflate       *wsDeflateConfig // nil: compression is not offered
+	pingEvery     int64            // nanoseconds; 0 off
+	idleTimeout   int64            // nanoseconds; 0 off
+	closeTimeout  time.Duration
+	maxBuffered   int64
+	handlerBudget time.Duration
+
+	admitMu       sync.Mutex
+	ips           map[string]int
+	active        atomic.Int64
+	accepted      atomic.Int64
+	rejectedRoute atomic.Uint64
+	rejectedIP    atomic.Uint64
 
 	wantPing, wantPong bool
 }
@@ -139,13 +203,40 @@ type wsRoute struct {
 func newWSRoute(handler WSHandler, opts WSOptions) *wsRoute {
 	r := &wsRoute{handler: handler, opts: opts, closeTimeout: wsDefaultCloseTimeout}
 
+	if opts.HandlerBudget < 0 {
+		panic("breeze: WSOptions.HandlerBudget must not be negative")
+	}
+	r.handlerBudget = opts.HandlerBudget
+
 	if opts.MaxMessageSize < 0 {
 		panic("breeze: WSOptions.MaxMessageSize must not be negative")
+	}
+	for name, value := range map[string]int{
+		"MaxFragmentSize": opts.MaxFragmentSize, "MaxCompressionRatio": opts.MaxCompressionRatio,
+		"MaxConnections": opts.MaxConnections, "MaxConnectionsPerIP": opts.MaxConnectionsPerIP,
+		"MaxTopicsPerConnection": opts.MaxTopicsPerConnection, "MaxTopicSubscribers": opts.MaxTopicSubscribers,
+	} {
+		if value < 0 {
+			panic("breeze: WSOptions." + name + " must not be negative")
+		}
+	}
+	if opts.MaxCompressionRatio == 0 {
+		// Unlimited is the backward-compatible default.
+	} else if opts.MaxCompressionRatio < 1 {
+		panic("breeze: WSOptions.MaxCompressionRatio must be zero or at least 1")
+	}
+	if opts.OutboundPolicy > WSOutboundClose1013 {
+		panic("breeze: WSOptions.OutboundPolicy is invalid")
 	}
 	r.maxPayload = wsMaxPayloadDefault
 	if opts.MaxMessageSize > 0 {
 		r.maxPayload = opts.MaxMessageSize
 	}
+	r.maxFragment = r.maxPayload
+	if opts.MaxFragmentSize > 0 {
+		r.maxFragment = opts.MaxFragmentSize
+	}
+	r.inflateRatio = opts.MaxCompressionRatio
 	r.checkUTF8 = !opts.AllowInvalidUTF8
 
 	if opts.EnableCompression {
@@ -193,6 +284,49 @@ func newWSRoute(handler WSHandler, opts WSOptions) *wsRoute {
 
 	r.wantPing, r.wantPong = wsHandlerWants(handler)
 	return r
+}
+
+// wsRemoteIP takes the peer address captured by the socket, never X-Forwarded-For.
+func wsRemoteIP(remote string) string {
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		return host
+	}
+	return remote
+}
+
+// admit reserves one route and (when configured) one per-IP slot atomically.
+func (r *wsRoute) admit(remoteIP string) (allowed, ipLimited bool) {
+	r.admitMu.Lock()
+	defer r.admitMu.Unlock()
+	if r.opts.MaxConnections > 0 && r.active.Load() >= int64(r.opts.MaxConnections) {
+		r.rejectedRoute.Add(1)
+		return false, false
+	}
+	if r.opts.MaxConnectionsPerIP > 0 && r.ips[remoteIP] >= r.opts.MaxConnectionsPerIP {
+		r.rejectedIP.Add(1)
+		return false, true
+	}
+	if r.opts.MaxConnectionsPerIP > 0 {
+		if r.ips == nil {
+			r.ips = make(map[string]int)
+		}
+		r.ips[remoteIP]++
+	}
+	r.active.Add(1)
+	r.accepted.Add(1)
+	return true, false
+}
+
+func (r *wsRoute) release(remoteIP string) {
+	r.admitMu.Lock()
+	if r.ips[remoteIP] > 0 {
+		r.ips[remoteIP]--
+		if r.ips[remoteIP] == 0 {
+			delete(r.ips, remoteIP)
+		}
+	}
+	r.active.Add(-1)
+	r.admitMu.Unlock()
 }
 
 // wsHandlerWants reports whether a handler wants the peer's Ping and Pong frames

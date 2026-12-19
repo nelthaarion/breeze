@@ -15,6 +15,9 @@ subsystem, pointing at the document that covers it in full.
 | Repository conventions | [`repository-structure.md`](./repository-structure.md) | Where code goes, naming, error handling, example shape, linting |
 | Request binding | [`binding.md`](./binding.md) | `binding.Bind`, the four sources, validation rules, RFC 9457 error bodies |
 | Middleware | [`middlewares.md`](./middlewares.md) | All 12 built-in middlewares, ordering rules, and why the order matters |
+| Authentication | [`authentication.md`](./authentication.md) | JWT verification with JWKS (EdDSA/ES256/RS256), API keys, HMAC-signed requests, the principal on `Context` |
+| Rate limiting | [`ratelimit.md`](./ratelimit.md) | The composite bounded limiter (IP, principal, tenant, route class), `RateLimit-*` headers, per-route body and time limits |
+| Native TLS | [`tls.md`](./tls.md) | HTTPS, WSS and TLS for the TCP host on the event loop: configuration, mTLS, reloads, limits, security checklist, measurements; design in [`adr/0001-native-tls.md`](./adr/0001-native-tls.md) |
 | Errors | [`../README.md#-errors-as-return-values`](../README.md#-errors-as-return-values) | `breeze.Error`, RFC 9457 problem details, handler error returns |
 
 ## Subsystems

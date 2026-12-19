@@ -169,6 +169,7 @@ func resetContextInPlace(ctx *Context) {
 	ctx.middlewares = nil
 	ctx.index = -1
 	ctx.store = nil // MUST be nil — TestContextStoreNotRetainedAcrossRequests
+	ctx.principal = nil
 }
 
 // releaseContext resets all fields on ctx and returns it to the pool.

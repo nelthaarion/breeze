@@ -69,6 +69,11 @@ type Context struct {
 	// don't use it pay zero allocation cost.
 	store map[string]any
 
+	// principal is the authenticated identity of the request; see principal.go.
+	// A plain field rather than a store entry so authenticating a request does
+	// not allocate the store map.
+	principal any
+
 	// Embedded reusable response, request, and inline wire buffer eliminate
 	// separate responsePool, requestPool, and wireBufPool round-trips on the
 	// hot path.

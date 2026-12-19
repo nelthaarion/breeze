@@ -76,6 +76,9 @@ type Breeze struct {
 	protectionFields
 	transportFields
 
+	// Native TLS, opt-in through SetTLS. Declared in tls_server.go.
+	tlsFields
+
 	// ErrorHandler turns an error returned by a handler or middleware into a
 	// response. Nil means the framework default; see error.go.
 	//
@@ -1007,7 +1010,9 @@ func (s *Breeze) RunOn(host string, port int, multiCore bool) error {
 	opts := s.gnetOptions(multiCore, noYield)
 
 	serve := func(addr string) error {
-		return gnetRun(s, addr, gnetplus.WithOptions(opts))
+		// With SetTLS the engine drives the TLS layer, which drives s; without it, s
+		// directly, exactly as before.
+		return gnetRun(s.handlerForRun(), addr, gnetplus.WithOptions(opts))
 	}
 	err := serve("tcp://" + net.JoinHostPort(host, strconv.Itoa(port)))
 	// An empty host asks for every interface, which gnet satisfies with a

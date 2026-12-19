@@ -60,6 +60,9 @@ type TCPConfig struct {
 	MaxFrameSize, MaxPendingBytes               int
 	IdleTimeout, HandshakeTimeout, TickInterval time.Duration
 	Protection                                  ConnectionProtectionConfig
+	// TLS, when set, makes every listener speak TLS; frames are read and written in
+	// plaintext as before. NextProtos defaults to none for TCP. See TLSConfig.
+	TLS *TLSConfig
 }
 
 type TCPStats struct {
@@ -208,6 +211,8 @@ type TCPServer struct {
 	stopOnce                   sync.Once
 	stopErr                    error
 	inflight                   atomic.Int64
+	tlsSettings                *tlsSettings
+	tlsHandler                 atomic.Pointer[tlsHandler]
 }
 
 func NewTCPServer(cfg TCPConfig, framer Framer, protocol TCPProtocol) (*TCPServer, error) {
@@ -257,6 +262,13 @@ func NewTCPServer(cfg TCPConfig, framer Framer, protocol TCPProtocol) (*TCPServe
 		return nil, err
 	}
 	s.protection = protection
+	if cfg.TLS != nil {
+		st, err := newTLSSettings(*cfg.TLS, false)
+		if err != nil {
+			return nil, err
+		}
+		s.tlsSettings = st
+	}
 	for i, address := range s.addrs {
 		if !strings.HasPrefix(address, "tcp") {
 			address = "tcp://" + address
@@ -268,6 +280,9 @@ func NewTCPServer(cfg TCPConfig, framer Framer, protocol TCPProtocol) (*TCPServe
 		s.addrs[i] = address
 	}
 	diag.Register("tcp", s.probe)
+	if s.tlsSettings != nil {
+		registerTLSProbe("tcp_tls", func() *tlsHandler { return s.tlsHandler.Load() }, s.tlsSettings)
+	}
 	return s, nil
 }
 
@@ -294,7 +309,33 @@ func (s *TCPServer) Run() error {
 		ReuseAddr: reuseAddr, ReadBufferCap: 64 << 10, WriteBufferCap: 64 << 10,
 		SocketRecvBuffer: s.cfg.SocketRecvBuffer, SocketSendBuffer: s.cfg.SocketSendBuffer,
 		TCPNoDelay: gnetplus.TCPNoDelay, Ticker: true}
-	return gnetplus.Rotate(s, s.addrs, gnetplus.WithOptions(opts))
+	var handler gnetplus.EventHandler = s
+	if s.tlsSettings != nil {
+		var prefix tlsPrefixFunc
+		if s.protection.cfg.ProxyProtocol.Enabled {
+			prefix = proxyPrefix
+		}
+		h := newTLSHandler(s, s.tlsSettings, prefix)
+		s.tlsHandler.Store(h)
+		handler = h
+	}
+	return gnetplus.Rotate(handler, s.addrs, gnetplus.WithOptions(opts))
+}
+
+// TLSStats reports the TLS counters of a TLS TCP server; ok is false without TLS.
+func (s *TCPServer) TLSStats() (TLSStats, bool) {
+	if h := s.tlsHandler.Load(); h != nil {
+		return h.snapshot(), true
+	}
+	return TLSStats{}, false
+}
+
+// ReloadTLSCertificates re-reads the TLS certificate and client CA files now.
+func (s *TCPServer) ReloadTLSCertificates() error {
+	if s.tlsSettings == nil {
+		return errors.New("breeze: TLS is not configured")
+	}
+	return s.tlsSettings.reload(true)
 }
 
 func (s *TCPServer) OnBoot(engine gnetplus.Engine) gnetplus.Action {

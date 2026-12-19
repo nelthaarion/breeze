@@ -162,17 +162,23 @@ shares its counter.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `Requests` | `int` | 0 (blocks everything) | requests allowed per window |
-| `Per` | `time.Duration` | 0 | the window |
+| `Requests` | `int` | values ≤ 0 become 1 | requests allowed per window |
+| `Per` | `time.Duration` | values ≤ 0 become 1s | the window |
 | `Message` | `string` | `"Rate limit exceeded: max N requests per D"` | 429 body |
 
-Set both `Requests` and `Per`. There is no default, deliberately: a rate limiter
-that silently picked a limit would be worse than one that obviously blocks.
+Set both `Requests` and `Per`. A value at or below zero is not an error: the constructor
+replaces it with 1 request and 1 second respectively, so an unset limit is a very strict one.
 
 The lock is held for the map lookup and the counter update only, never across
 `ctx.Next()`. An earlier version held it across the handler, which serialised
-every request and defeated the worker pool entirely. The client map is swept once
-a minute by a background goroutine.
+every request and defeated the worker pool entirely. There is no background goroutine:
+each shard sweeps its expired entries from the request path, at most once a minute.
+
+Once it tracks 100,000 clients (1,562 per shard) it answers **every new client** with 429
+until entries expire, which a client churning source addresses can trigger. For a limiter
+with bounded memory that evicts instead, several dimensions (IP, tenant, principal, route
+class) and `Retry-After`/`RateLimit-*` headers, see `CompositeRateLimit` in
+[`ratelimit.md`](./ratelimit.md).
 
 ### `CORSMiddleware(CORSOptions)`
 
@@ -320,6 +326,10 @@ response.
 what closes the `alg: none` and RS256→HS256 confusion attacks.
 
 `GenerateJWT` and `GenerateRefreshToken` are exported for the login handler.
+
+For tokens an identity provider signs (EdDSA/ES256/RS256 from a JWKS endpoint with rotation, kid
+selection and a typed principal), API keys and HMAC-signed requests, see
+[`authentication.md`](./authentication.md).
 
 ### `LocaleMiddleware(*breeze.I18n)`
 

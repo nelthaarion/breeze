@@ -67,6 +67,8 @@ type TCPProtocol interface {
 
 Inline mode (the default) runs `OnFrame` on its event loop. Disabling inline execution with `SetInlineExecution(false)` and supplying a non-blocking `SetPool` runs frames on workers. One frame per connection is in flight, preserving order; later bytes remain bounded by `MaxPendingBytes`. `TCPConn.Send` copies its payload before asynchronous queueing, so it is safe from another goroutine and the caller may reuse the input buffer immediately. When a handler has already built a response solely for one write, `TCPConn.SendOwned` transfers ownership of that fresh buffer instead and avoids the copy; the caller must not mutate or reuse it afterwards.
 
+For pipelined protocols, `TCPConn.SendOnLoop` can avoid the asynchronous write queue and allow gnetplus to coalesce replies. Use it only synchronously in `OnOpen` or an inline `OnFrame` callback, never in a worker or another goroutine. The payload is reusable when the call returns. See [the A/B results](performance-ab.md) for the throughput trade-off.
+
 Idle and handshake timeouts are enforced by `OnTick`. A connection with an off-loop frame running is not closed by the idle sweep. Graceful `Stop` refuses new work, waits for frames and queued writes while its context allows, then stops the engine.
 
 ## Shared lifecycle

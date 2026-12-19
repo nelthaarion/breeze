@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -85,6 +86,8 @@ type tcpConnState struct {
 	proxyBuf      []byte
 	guardIP       netip.Addr
 	outbound      atomic.Int64
+	asyncPending  atomic.Int64
+	closed        bool // event-loop-owned; used only by SendOnLoop
 }
 
 // TCPConn is stable for a connection's lifetime. PeerAddr is the socket peer;
@@ -116,6 +119,29 @@ func (c *TCPConn) Send(payload []byte) error { return c.send(payload, true) }
 // callers that have already built a response solely for this write.
 func (c *TCPConn) SendOwned(payload []byte) error { return c.send(payload, false) }
 
+// SendOnLoop writes without queueing when called synchronously from OnOpen
+// or an inline OnFrame callback. Do not call it from worker handlers or other
+// goroutines; use Send there. The payload can be reused after this returns.
+func (c *TCPConn) SendOnLoop(payload []byte) error {
+	if c == nil || c.raw == nil || c.state.closed || c.server.stopping.Load() {
+		return net.ErrClosed
+	}
+	if runtime.GOOS == "windows" || c.state.asyncPending.Load() != 0 {
+		return c.Send(payload)
+	}
+	if limit := c.server.cfg.MaxPendingBytes; limit > 0 && int64(c.raw.OutboundBuffered())+int64(len(payload)) > int64(limit) {
+		c.server.stats.drops.Add(1)
+		return ErrTCPPendingBytes
+	}
+	n, err := c.raw.Write(payload)
+	if err != nil {
+		c.server.stats.sendErrors.Add(1)
+		return err
+	}
+	c.server.stats.txBytes.Add(uint64(n))
+	return nil
+}
+
 func (c *TCPConn) send(payload []byte, copyPayload bool) error {
 	if c == nil || c.raw == nil || c.server.stopping.Load() {
 		return net.ErrClosed
@@ -139,7 +165,9 @@ func (c *TCPConn) send(payload []byte, copyPayload bool) error {
 		owned = append([]byte(nil), payload...)
 	}
 	n := int64(len(owned))
+	c.state.asyncPending.Add(1)
 	err := c.raw.AsyncWrite(owned, func(_ gnetplus.Conn, err error) error {
+		defer c.state.asyncPending.Add(-1)
 		if limited {
 			c.state.outbound.Add(-n)
 		}
@@ -151,6 +179,7 @@ func (c *TCPConn) send(payload []byte, copyPayload bool) error {
 		return nil
 	})
 	if err != nil {
+		c.state.asyncPending.Add(-1)
 		if limited {
 			c.state.outbound.Add(-n)
 		}
@@ -336,6 +365,7 @@ func (s *TCPServer) OnClose(raw gnetplus.Conn, cause error) gnetplus.Action {
 	if state == nil {
 		return gnetplus.None
 	}
+	state.closed = true
 	s.conns.Delete(raw.Fd())
 	if state.guardAdmitted {
 		s.protection.release(state.guardIP)
@@ -416,17 +446,18 @@ func (s *TCPServer) OnTraffic(raw gnetplus.Conn) gnetplus.Action {
 		if consumed == 0 {
 			break
 		}
-		if consumed < 0 || consumed > len(buf) || int(consumed) > len(buf) {
+		if consumed < 0 || consumed > len(buf) {
 			s.stats.malformed.Add(1)
 			return gnetplus.Close
 		}
 		state.handshake.Store(false)
 		s.stats.frames.Add(1)
 		if !s.inline {
+			ownedFrame := append([]byte(nil), frame...)
 			state.pending = append(state.pending[:0], buf[consumed:]...)
 			state.busy.Store(true)
 			s.inflight.Add(1)
-			s.dispatch(state.conn, append([]byte(nil), frame...))
+			s.dispatch(state.conn, ownedFrame)
 			return gnetplus.None
 		}
 		if err := s.callFrame(state.conn, frame); err != nil {

@@ -77,7 +77,12 @@ type UDPStats struct {
 }
 
 type udpCounters struct {
-	rx, rxBytes, tx, txBytes            atomic.Uint64
+	rx                                  atomic.Uint64
+	rxBytes                             atomic.Uint64
+	_                                   [cacheLine - 16]byte
+	tx                                  atomic.Uint64
+	txBytes                             atomic.Uint64
+	_                                   [cacheLine - 16]byte
 	drops, oversize, sendErrors, panics atomic.Uint64
 }
 
@@ -186,7 +191,7 @@ func (s *UDPServer) Run() error {
 	opts := gnetplus.Options{NumEventLoop: s.cfg.EventLoops, ReusePort: s.cfg.ReusePort,
 		ReuseAddr: reuseAddr, ReadBufferCap: s.cfg.MaxDatagramSize + 1,
 		SocketRecvBuffer: s.cfg.SocketRecvBuffer, SocketSendBuffer: s.cfg.SocketSendBuffer,
-		Ticker: true}
+		Ticker: true, NoPollYield: true}
 	err := gnetplus.Rotate(s, s.addrs, gnetplus.WithOptions(opts))
 	s.closeSenders()
 	if s.bootErr != nil {
@@ -256,18 +261,14 @@ func (s *UDPServer) callHook(hook func()) {
 	hook()
 }
 
-func (s *UDPServer) senderFor(local net.Addr) *udpSocketSender {
-	table := s.senders.Load()
-	if table == nil {
-		return nil
-	}
-	if table.single != nil && len(table.byLocal) == 1 {
-		return table.single
-	}
-	if local != nil {
-		return table.byLocal[local.String()]
-	}
-	return nil
+type remoteAddrPorter interface {
+	RemoteAddrPort() netip.AddrPort
+}
+
+// OnBorrowedDatagram opts into gnetplus's borrowed UDP receive path. Only
+// the independently owned sender is exposed to the application.
+func (s *UDPServer) OnBorrowedDatagram(conn gnetplus.Conn) gnetplus.Action {
+	return s.OnTraffic(conn)
 }
 
 func (s *UDPServer) OnTraffic(conn gnetplus.Conn) gnetplus.Action {
@@ -280,12 +281,18 @@ func (s *UDPServer) OnTraffic(conn gnetplus.Conn) gnetplus.Action {
 		}
 		return gnetplus.None
 	}
-	udpAddr, ok := conn.RemoteAddr().(*net.UDPAddr)
-	if !ok || udpAddr == nil {
-		s.stats.drops.Add(1)
-		return gnetplus.None
+	var src netip.AddrPort
+	if rp, ok := conn.(remoteAddrPorter); ok {
+		src = rp.RemoteAddrPort()
 	}
-	src := udpAddr.AddrPort()
+	if !src.IsValid() {
+		udpAddr, ok := conn.RemoteAddr().(*net.UDPAddr)
+		if !ok || udpAddr == nil {
+			s.stats.drops.Add(1)
+			return gnetplus.None
+		}
+		src = udpAddr.AddrPort()
+	}
 	if s.cfg.SourceLimiter != nil && !s.cfg.SourceLimiter.Allow(src) {
 		s.stats.drops.Add(1)
 		if s.cfg.PoisonBuffers {
@@ -295,7 +302,14 @@ func (s *UDPServer) OnTraffic(conn gnetplus.Conn) gnetplus.Action {
 	}
 	s.stats.rx.Add(1)
 	s.stats.rxBytes.Add(uint64(len(payload)))
-	reply := s.senderFor(conn.LocalAddr())
+	var reply *udpSocketSender
+	if table := s.senders.Load(); table != nil {
+		if table.single != nil && len(table.byLocal) == 1 {
+			reply = table.single
+		} else if local := conn.LocalAddr(); local != nil {
+			reply = table.byLocal[local.String()]
+		}
+	}
 	defer func() {
 		if recover() != nil {
 			s.stats.panics.Add(1)

@@ -256,3 +256,46 @@ func TestAppendLengthPrefixOneAllocationAndReusable(t *testing.T) {
 		t.Fatalf("reused append = %q", second)
 	}
 }
+
+func TestAppendLengthPrefixWithOverlappingPayload(t *testing.T) {
+	buf := make([]byte, 3, 5)
+	copy(buf, "abc")
+	got, err := AppendLengthPrefix(buf[:0], buf, binary.BigEndian, 2)
+	if err != nil || string(got) != "\x00\x03abc" {
+		t.Fatalf("overlapping append: got %q, err=%v", got, err)
+	}
+}
+
+func TestTCPSendOnLoopCopiesBeforeReturn(t *testing.T) {
+	address := tcpTestAddress(t, "tcp4")
+	startTCPTestServer(t, TCPConfig{Addresses: []string{address}}, mustTCPFramer(t), TCPProtocolFuncs{
+		Frame: func(c *TCPConn, frame []byte) error {
+			wire, err := AppendLengthPrefix(nil, frame, binary.BigEndian, 2)
+			if err == nil {
+				err = c.SendOnLoop(wire)
+				clear(wire)
+			}
+			return err
+		},
+	})
+	c, err := net.DialTimeout("tcp4", address, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var batch []byte
+	for _, frame := range []string{"one", "two", "three"} {
+		batch, err = AppendLengthPrefix(batch, []byte(frame), binary.BigEndian, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.Write(batch); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"one", "two", "three"} {
+		if got := string(readTCPFrame(t, c, binary.BigEndian)); got != want {
+			t.Fatalf("echo = %q, want %q", got, want)
+		}
+	}
+}

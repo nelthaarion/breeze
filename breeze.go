@@ -259,7 +259,8 @@ func (s *Breeze) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 	// sync.Map amortised-atomic overhead on the hot path.
 	st := connStateOf(c)
 	ownedInput := false
-	if protection := s.protection.Load(); protection != nil && protection.cfg.ProxyProtocol.Enabled && !st.proxyDone {
+	protection := s.protection.Load()
+	if protection != nil && protection.cfg.ProxyProtocol.Enabled && !st.proxyDone {
 		combined := append(st.proxyBuf, data...)
 		header, consumed, err := parseProxyProtocol(combined)
 		if err != nil {
@@ -366,7 +367,7 @@ func (s *Breeze) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 	var loopCtx *Context
 
 	for len(buf) > 0 {
-		if indexCRLFCRLF(buf) >= 0 {
+		if st.preauth.Load() && indexCRLFCRLF(buf) >= 0 {
 			st.preauth.Store(false)
 		}
 		if loopCtx == nil {
@@ -396,9 +397,11 @@ func (s *Breeze) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 			break // incomplete — wait for more data
 		}
 		progressed = true
-		if !s.adoptHTTPClient(st, req) {
+		if protection != nil && !protection.adoptHTTPClient(st, req) {
 			resetRequest(req)
 			batch.flush()
+			batch.detach()
+			releaseContext(loopCtx)
 			return gnetplus.Close
 		}
 		mode := req.connMode

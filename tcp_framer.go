@@ -115,9 +115,7 @@ func AppendLengthPrefix(dst, payload []byte, order binary.ByteOrder, prefixBytes
 	} else {
 		dst = dst[:start+needed]
 	}
-	// A reused backing array can contain stale bytes beyond len(dst); clear only
-	// the appended window so append semantics are preserved with one allocation.
-	clear(dst[start:])
+	copy(dst[start+prefixBytes:], payload)
 	switch prefixBytes {
 	case 1:
 		dst[start] = byte(len(payload))
@@ -128,6 +126,5 @@ func AppendLengthPrefix(dst, payload []byte, order binary.ByteOrder, prefixBytes
 	case 8:
 		order.PutUint64(dst[start:], uint64(len(payload)))
 	}
-	copy(dst[start+prefixBytes:], payload)
 	return dst, nil
 }

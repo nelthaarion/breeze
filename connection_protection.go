@@ -166,8 +166,7 @@ func (p *connectionProtection) release(ip netip.Addr) {
 	p.mu.Unlock()
 }
 
-func (s *Breeze) adoptHTTPClient(state *connState, req *HTTPRequest) bool {
-	protection := s.protection.Load()
+func (protection *connectionProtection) adoptHTTPClient(state *connState, req *HTTPRequest) bool {
 	if protection == nil || state == nil || req == nil {
 		return true
 	}

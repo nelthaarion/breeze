@@ -92,9 +92,25 @@ func (s *Breeze) serverProbe() diag.Report {
 		return diag.Off("no Breeze server is registered")
 	}
 	detail := map[string]any{
-		"listen_host":      s.ListenHost(),
-		"listen_port":      s.ListenPort(),
-		"max_request_body": s.MaxRequestBody(),
+		"listen_host":            s.ListenHost(),
+		"listen_port":            s.ListenPort(),
+		"configured_event_loops": s.EngineConfig().EventLoops,
+		"max_request_body":       s.MaxRequestBody(),
+	}
+	if protection := s.protection.Load(); protection != nil {
+		detail["protection"] = map[string]any{
+			"max_connections": protection.cfg.MaxConnections, "max_connections_per_ip": protection.cfg.MaxConnectionsPerIP,
+			"accept_rate": protection.cfg.AcceptRate, "accept_burst": protection.cfg.AcceptBurst,
+			"handshake_timeout": protection.cfg.HandshakeTimeout.String(), "proxy_protocol": protection.cfg.ProxyProtocol.Enabled,
+			"rejected_global": protection.rejectedGlobal.Load(), "rejected_ip": protection.rejectedIP.Load(),
+			"rejected_rate": protection.rejectedRate.Load(), "rejected_proxy": protection.rejectedProxy.Load(),
+		}
+	}
+	connections := 0
+	s.conns.Range(func(_, _ any) bool { connections++; return true })
+	detail["connections"] = connections
+	if engine := s.engine.Load(); engine != nil {
+		detail["engine_connections"] = engine.CountConnections()
 	}
 	return diag.OK(fmt.Sprintf("listener %s:%d; max request body %d bytes",
 		s.ListenHost(), s.ListenPort(), s.MaxRequestBody()), detail)

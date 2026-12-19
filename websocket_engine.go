@@ -697,7 +697,7 @@ func (s *Breeze) upgradeHandler(path string, route *wsRoute) HandlerFunc {
 			return ctx.WriteString("Forbidden: origin not allowed")
 		}
 
-		remoteIP := wsRemoteIP(ctx.RemoteAddr())
+		remoteIP := ctx.ClientIP().String()
 		allowed, ipLimited := route.admit(remoteIP)
 		if !allowed {
 			if ipLimited {

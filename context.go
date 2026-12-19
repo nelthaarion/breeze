@@ -43,6 +43,7 @@ type paramEntry struct {
 
 type Context struct {
 	Conn        gnetplus.Conn
+	server      *Breeze
 	Req         *HTTPRequest
 	Res         *HTTPResponse
 	params      map[string]string

@@ -125,6 +125,18 @@ func (rl *RateLimiter) keyFor(ctx *breeze.Context) rlKey {
 	if rl.options.KeyFunc != nil {
 		return rlKey{custom: rl.options.KeyFunc(ctx)}
 	}
+	if ip := ctx.ClientIP(); ip.IsValid() {
+		ip = ip.Unmap()
+		var k rlKey
+		if ip.Is4() {
+			a := ip.As4()
+			copy(k.ip[:], net.IP(a[:]).To16())
+		} else {
+			a := ip.As16()
+			copy(k.ip[:8], a[:8]) // /64
+		}
+		return k
+	}
 	if ctx.Conn != nil {
 		if addr := ctx.Conn.RemoteAddr(); addr != nil {
 			if tcp, ok := addr.(*net.TCPAddr); ok {

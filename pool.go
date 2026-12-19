@@ -164,6 +164,7 @@ func resetContextInPlace(ctx *Context) {
 		ctx.Req = nil
 	}
 	ctx.Conn = nil
+	ctx.server = nil
 	ctx.reqPooled = false
 	ctx.middlewares = nil
 	ctx.index = -1

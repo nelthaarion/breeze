@@ -2,6 +2,7 @@ package breeze
 
 import (
 	"bytes"
+	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +27,8 @@ type connState struct {
 	busy atomic.Bool
 
 	lastRead     atomic.Int64 // coarse unix nanos of the last bytes received
+	acceptedAt   atomic.Int64 // wall clock at accept, for pre-auth handshake timeout
+	preauth      atomic.Bool  // no complete HTTP header yet
 	partialSince atomic.Int64 // when the current incomplete request began, 0 if none
 	partialHdr   atomic.Bool  // that incomplete request has not finished its headers
 
@@ -35,6 +38,14 @@ type connState struct {
 	// the coarse clock tick or cleared state has not changed.
 	lastReadShadow     int64
 	partialSinceShadow int64
+
+	// Connection-protection identity is resolved before a request is dispatched.
+	// proxyClient is the stable socket/PROXY peer; client includes trusted HTTP
+	// forwarding headers for the current request. guardIP is the admitted bucket.
+	peer, proxyClient, client netip.AddrPort
+	guardIP                   netip.Addr
+	guardAdmitted, proxyDone  bool
+	proxyBuf                  []byte
 
 	// dispatch is the state of the request currently handed to the worker pool,
 	// and wire the buffer its response is serialized into. Both belong to the
@@ -50,6 +61,8 @@ func newConnState() *connState {
 	now := coarseNow()
 	st.lastReadShadow = now
 	st.lastRead.Store(now)
+	st.acceptedAt.Store(time.Now().UnixNano())
+	st.preauth.Store(true)
 	return st
 }
 
@@ -61,6 +74,8 @@ func connStateOf(c gnetplus.Conn) *connState {
 		return st
 	}
 	st := newConnState()
+	peer := remoteAddrPort(c)
+	st.peer, st.proxyClient, st.client = peer, peer, peer
 	c.SetContext(st)
 	return st
 }
@@ -126,6 +141,12 @@ func (s *Breeze) sweepConns(now int64) {
 		// connection on its own event loop.
 		e := v.(connEntry)
 		c, st := e.c, e.st
+		if protection := s.protection.Load(); protection != nil && protection.cfg.HandshakeTimeout > 0 && st.preauth.Load() {
+			if accepted := st.acceptedAt.Load(); accepted != 0 && now-accepted > int64(protection.cfg.HandshakeTimeout) {
+				_ = c.Close()
+				return true
+			}
+		}
 		if st.busy.Load() {
 			return true // a running handler is not idle
 		}

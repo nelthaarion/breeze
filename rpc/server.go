@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -44,6 +45,9 @@ const compactThreshold = 512
 // of the interface boxing that made the root package gate its sync.Map lookup
 // behind a counter.
 type connState struct {
+	proxyDone bool
+	proxyBuf  []byte
+	client    netip.AddrPort
 	// pending holds bytes that did not form a complete message. It is Go-owned
 	// memory, because it must outlive the read that produced it.
 	pending []byte
@@ -93,6 +97,8 @@ type Server struct {
 
 	// engineCfg is what SetEngineConfig stored, normalized. Nil means the zero Config.
 	engineCfg atomic.Pointer[gnetcfg.Config]
+	lifecycleFields
+	proxyFields
 }
 
 // Pool is the subset of breeze.WorkerPool this package needs.
@@ -221,11 +227,14 @@ func (s *Server) requestLimit() int {
 
 func (s *Server) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 	data, _ := c.Next(-1)
+	st, _ := c.Context().(*connState)
+	st, data, proceed, action := s.consumeProxy(c, st, data)
+	if !proceed {
+		return action
+	}
 	if len(data) == 0 {
 		return gnetplus.None
 	}
-
-	st, _ := c.Context().(*connState)
 
 	// buf is a view into gnet's inbound buffer, which gnet may overwrite once
 	// OnTraffic returns. Nothing derived from it is retained past this call
@@ -257,7 +266,7 @@ func (s *Server) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 	}()
 
 	consumed := 0
-	action := gnetplus.None
+	action = gnetplus.None
 
 	for {
 		start, end, res := nextValue(buf[consumed:], &scan)
@@ -460,6 +469,10 @@ func (s *Server) Run(port int, multiCore bool) error {
 // fallback is the same all-interfaces on the one family the host has. A named host is bound as
 // given and never retried: a caller who names one means it.
 func (s *Server) RunOn(host string, port int, multiCore bool) error {
+	if err := s.beginRun(); err != nil {
+		return err
+	}
+	defer s.endRun()
 	s.listenPort.Store(int64(port))
 	h := host
 	s.listenHost.Store(&h)
@@ -544,6 +557,10 @@ func (s *Server) MaxRequestBody() int64 {
 // SO_REUSEADDR is set for a TCP address and for no other kind: a Unix socket has no TIME_WAIT
 // to wait out.
 func (s *Server) RunAddr(addr string, multiCore bool) error {
+	if err := s.beginRun(); err != nil {
+		return err
+	}
+	defer s.endRun()
 	reuse := strings.HasPrefix(addr, "tcp")
 	return gnetRun(s, addr, gnetplus.WithOptions(s.EngineConfig().Resolve(s.engineDefaults(reuse), multiCore)))
 }

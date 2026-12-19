@@ -205,6 +205,16 @@ func (s *Breeze) OnOpen(c gnetplus.Conn) ([]byte, gnetplus.Action) {
 	// One small allocation per accepted connection (not per request): the state
 	// that orders pipelined responses and feeds the timeout sweeper.
 	st := newConnState()
+	peer := remoteAddrPort(c)
+	protection := s.protection.Load()
+	if protection != nil {
+		if !protection.proxyPeerAllowed(peer) || !protection.admit(peer.Addr()) {
+			return nil, gnetplus.Close
+		}
+		st.guardAdmitted = true
+		st.guardIP = peer.Addr().Unmap()
+	}
+	st.peer, st.proxyClient, st.client = peer, peer, peer
 	c.SetContext(st)
 	s.conns.Store(c.Fd(), connEntry{c: c, st: st})
 	return nil, gnetplus.None
@@ -298,10 +308,11 @@ func (s *Breeze) shutdown(ctx context.Context) error {
 	// Before anything else, so no connection is accepted into a server that is
 	// on its way down.
 	s.stopping.Store(true)
+	transportErr := s.stopTransports(ctx)
 
 	eng, err := s.awaitEngine(ctx)
 	if err != nil {
-		return err
+		return errors.Join(transportErr, err)
 	}
 
 	// ── Graceful phase ───────────────────────────────────────────────────
@@ -322,9 +333,9 @@ func (s *Breeze) shutdown(ctx context.Context) error {
 		// to stop, and calling Engine.Stop on it would wait for a flag that
 		// is already set or never will be.
 		if !graceful {
-			return ctx.Err()
+			return errors.Join(transportErr, ctx.Err())
 		}
-		return nil
+		return transportErr
 	default:
 	}
 
@@ -346,7 +357,7 @@ func (s *Breeze) shutdown(ctx context.Context) error {
 	select {
 	case <-s.runExited:
 	case <-timer.C:
-		return ErrShutdownIncomplete
+		return errors.Join(transportErr, ErrShutdownIncomplete)
 	}
 
 	if !graceful {
@@ -354,9 +365,9 @@ func (s *Breeze) shutdown(ctx context.Context) error {
 		// working when the deadline passed. Reporting the deadline is what
 		// net/http does, and it is the only way a caller can tell a clean
 		// shutdown from a truncated one.
-		return ctx.Err()
+		return errors.Join(transportErr, ctx.Err())
 	}
-	return nil
+	return transportErr
 }
 
 // awaitEngine returns the engine Run booted, waiting for a boot that is still in

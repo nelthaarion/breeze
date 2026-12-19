@@ -72,6 +72,10 @@ type Breeze struct {
 	// period. Declared in engine_config.go, beside the code that uses it.
 	engineFields
 
+	// Connection protection and transport lifecycle are opt-in.
+	protectionFields
+	transportFields
+
 	// ErrorHandler turns an error returned by a handler or middleware into a
 	// response. Nil means the framework default; see error.go.
 	//
@@ -254,6 +258,31 @@ func (s *Breeze) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 	// storage is accessed single-threaded — no locks, no map hashing, and no
 	// sync.Map amortised-atomic overhead on the hot path.
 	st := connStateOf(c)
+	ownedInput := false
+	if protection := s.protection.Load(); protection != nil && protection.cfg.ProxyProtocol.Enabled && !st.proxyDone {
+		combined := append(st.proxyBuf, data...)
+		header, consumed, err := parseProxyProtocol(combined)
+		if err != nil {
+			protection.rejectedProxy.Add(1)
+			return gnetplus.Close
+		}
+		if consumed == 0 {
+			st.proxyBuf = append(st.proxyBuf[:0], combined...)
+			return gnetplus.None
+		}
+		st.proxyDone = true
+		if !header.local && header.source.IsValid() {
+			st.proxyClient = header.source
+		}
+		st.client = st.proxyClient
+		if st.guardAdmitted && !protection.rekey(st.guardIP, st.proxyClient.Addr()) {
+			return gnetplus.Close
+		}
+		st.guardIP = st.proxyClient.Addr().Unmap()
+		data = combined[consumed:]
+		st.proxyBuf = nil
+		ownedInput = true
+	}
 	if len(data) > 0 {
 		if now := coarseNow(); now != st.lastReadShadow {
 			st.lastReadShadow = now
@@ -300,7 +329,7 @@ func (s *Breeze) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 	// enabled, copies nothing whatsoever. When leftover bytes already exist we
 	// must concatenate anyway, and the result is Go-owned.
 	buf := data
-	goOwned := false
+	goOwned := ownedInput
 	if len(existing) > 0 {
 		buf = append(existing, data...)
 		goOwned = true
@@ -337,6 +366,9 @@ func (s *Breeze) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 	var loopCtx *Context
 
 	for len(buf) > 0 {
+		if indexCRLFCRLF(buf) >= 0 {
+			st.preauth.Store(false)
+		}
 		if loopCtx == nil {
 			loopCtx = acquireContext()
 			batch.attach(&loopCtx.wireBuf)
@@ -364,6 +396,11 @@ func (s *Breeze) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 			break // incomplete — wait for more data
 		}
 		progressed = true
+		if !s.adoptHTTPClient(st, req) {
+			resetRequest(req)
+			batch.flush()
+			return gnetplus.Close
+		}
 		mode := req.connMode
 
 		chain, numParams, overflowParams, blocking := s.Router.findDispatchInto(req, &loopCtx.inlineParams)
@@ -419,6 +456,7 @@ func (s *Breeze) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 			}
 
 			loopCtx.Conn = c
+			loopCtx.server = s
 			loopCtx.Req = req
 			loopCtx.reqPooled = false
 			loopCtx.numParams = numParams
@@ -881,6 +919,12 @@ func (s *Breeze) dispatch(c gnetplus.Conn, ctx *Context, st *connState, mode uin
 // we still call OnClose so the application can clean up its own state.
 func (s *Breeze) OnClose(c gnetplus.Conn, err error) gnetplus.Action {
 	fd := c.Fd()
+	if state, ok := c.Context().(*connState); ok && state.guardAdmitted {
+		if protection := s.protection.Load(); protection != nil {
+			protection.release(state.guardIP)
+		}
+		state.guardAdmitted = false
+	}
 	s.conns.Delete(fd)
 
 	// The HTTP reassembly leftover now lives in the connection's own gnet

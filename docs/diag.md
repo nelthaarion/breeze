@@ -112,6 +112,7 @@ can ask for `?subsystem=ratelimit` without a translation table.
 | `oauth2` | `middlewares/oauth2` |
 | `client` | the `client` package, registered from `init`; counts are aggregated across every client in the process, so a service that builds one per request cannot leak through it |
 | `compression`, `etag`, `ratelimit`, `cors`, `security`, `jwt`, `locale`, `logging`, `recovery` | each middleware constructor |
+| `jwt_verify`, `apikey`, `hmac_signature`, `ratelimit_composite` | `middlewares`, registered from `init`; see [authentication.md](authentication.md) and [ratelimit.md](ratelimit.md). None is a `breeze add` feature |
 
 `video` registers twice — once under the shared key and once under
 `video:<prefix>` — because a multi-mount process needs the per-mount answer and a

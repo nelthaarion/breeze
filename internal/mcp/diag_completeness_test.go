@@ -146,6 +146,14 @@ func TestNoProbeIsRegisteredUnderAnUnknownName(t *testing.T) {
 		"locale":     true, // the middleware; "i18n" is the bundle
 		"server":     true, // core Breeze listener config; registered by New
 		"client":     true, // the framework's HTTP client; registered at init, used by Fleet's exporter
+
+		// Authentication and rate-limit middlewares that are wired in code and have no
+		// `breeze add` feature. Each registers from init in package middleware, like
+		// "jwt" and "ratelimit" do, but those two are features; these are not.
+		"jwt_verify":          true, // JWTVerifyMiddleware; "jwt" is JWTAuthMiddleware
+		"apikey":              true, // APIKeyMiddleware
+		"hmac_signature":      true, // HMACSignatureMiddleware
+		"ratelimit_composite": true, // CompositeRateLimit and RouteLimits; "ratelimit" is NewRateLimiter
 	}
 
 	for _, name := range diag.Registered() {

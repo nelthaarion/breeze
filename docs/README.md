@@ -64,6 +64,7 @@ it demonstrates, how to run it, and what to look for.
 | [`../cmd/events-example`](../cmd/events-example) | The event bus: listeners, priorities, async |
 | [`../cmd/fleet-example`](../cmd/fleet-example) | Three services, distributed tracing, Docker Compose |
 | [`../cmd/automcp-example`](../cmd/automcp-example) | Auto-MCP: tagged routes as agent-callable tools, and the untagged one that never is |
+| [`../cmd/tls-example`](../cmd/tls-example) | Native TLS: HTTPS and WSS, mutual TLS, certificate hot reload |
 
 ## Historical
 

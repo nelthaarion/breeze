@@ -15,6 +15,9 @@ if err := app.SetTLS(breeze.TLSConfig{CertFile: "fullchain.pem", KeyFile: "privk
 log.Fatal(app.Run(443, true))
 ```
 
+A runnable version, with HTTPS, WSS, mutual TLS and certificate hot reload, is
+[`cmd/tls-example`](../cmd/tls-example).
+
 The TCP host takes the same configuration: `breeze.NewTCPServer(breeze.TCPConfig{..., TLS: &breeze.TLSConfig{...}}, framer, protocol)`.
 Application frames are plaintext inside the protocol. TCP `OnOpen` precedes the handshake: do not treat it as a verified identity.
 

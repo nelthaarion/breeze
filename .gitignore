@@ -40,3 +40,6 @@ coverage.html
 /c_*.json
 
 
+# Demo certificates and private keys written by `cmd/tls-example -gen-dir ./certs`.
+# Same reason as above: the pattern is here rather than relying on care.
+/certs/

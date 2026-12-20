@@ -871,6 +871,7 @@ Every subsystem has a runnable example under `cmd/`, each with its own README:
 | [`cmd/events-example`](./cmd/events-example) | The event bus: listeners, priorities, async |
 | [`cmd/fleet-example`](./cmd/fleet-example) | Three services, distributed tracing, Docker Compose |
 | [`cmd/automcp-example`](./cmd/automcp-example) | Auto‑MCP: a tagged route, one behind auth, and one that's never a tool |
+| [`cmd/tls-example`](./cmd/tls-example) | Native TLS: HTTPS and WSS, mutual TLS, certificate hot reload |
 
 ## 🤝 Contributing
 

@@ -489,6 +489,7 @@ func (s *Breeze) shutdownWS(fd int, state *wsConnState) {
 		binary.BigEndian.PutUint16(payload, WsCloseGoingAway)
 		copy(payload[2:], wsShutdownReason)
 		if frame := wc.buildFrame(wsOpClose, payload); frame != nil {
+			state.recordLocalClose(WsCloseGoingAway, wsShutdownReason)
 			_ = wc.conn.AsyncWrite(frame, nil)
 		}
 	}

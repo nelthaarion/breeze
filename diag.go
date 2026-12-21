@@ -261,8 +261,11 @@ func (s *Breeze) routerProbe() diag.Report {
 // here measures anything new; the probe just makes them reachable without a
 // typed handle.
 func (s *Breeze) poolProbe() diag.Report {
-	if s == nil || s.Pool == nil {
-		return diag.Off("no worker pool is registered; blocking routes have nowhere to run")
+	if s == nil {
+		return diag.Off("no Breeze server is registered")
+	}
+	if s.Pool == nil {
+		return diag.Off("no worker pool is registered; blocking routes run in separate goroutines")
 	}
 
 	m := s.Pool.Metrics()

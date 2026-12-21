@@ -40,7 +40,9 @@ type engineFields struct {
 // next start. The zero gnetcfg.Config, which is also what a server that never calls this has,
 // is the configuration Breeze always ran with:
 //
-//   - one event loop per worker in the pool, round-robin assignment of connections
+//   - one event loop per worker in the pool, round-robin assignment of connections; a server
+//     built without a pool leaves the count to gnet, which is one loop, or one per core when
+//     Run is asked for multiCore
 //   - 64 KiB read and write buffers, TCP_NODELAY on
 //   - a five second TCP keep-alive
 //   - SO_REUSEADDR on, except on Windows, and SO_REUSEPORT off
@@ -79,9 +81,7 @@ func (s *Breeze) gnetOptions(multiCore, noYield bool) gnetplus.Options {
 	s.tickEvery.Store(int64(cfg.Tick()))
 
 	return cfg.Resolve(gnetcfg.Defaults{
-		// The loop count Breeze has always used: as many loops as workers. The pool is sized by
-		// the caller, who knows how many cores the process may use.
-		EventLoops:   s.Pool.Metrics().Workers,
+		EventLoops:   s.defaultEventLoops(),
 		TCPKeepAlive: defaultTCPKeepAlive,
 		ReuseAddr:    reuseAddr,
 		// OnTick advances the coarse clock and enforces the idle and read-header timeouts. A
@@ -89,6 +89,20 @@ func (s *Breeze) gnetOptions(multiCore, noYield bool) gnetplus.Options {
 		Ticker:      true,
 		NoPollYield: noYield,
 	}, multiCore)
+}
+
+// defaultEventLoops is the loop count used when the EngineConfig does not name one.
+//
+// It is the count Breeze has always used: as many loops as the pool has workers, because the
+// pool is sized by the caller, who knows how many cores the process may use. A server built
+// without a pool (New(router, nil)) has no such number. It reports zero, which
+// gnetcfg.Defaults documents as "let multiCore decide", instead of reading the worker count
+// through a nil pointer, which is what stopped such a server before it bound its port.
+func (s *Breeze) defaultEventLoops() int {
+	if s.Pool == nil {
+		return 0
+	}
+	return s.Pool.Metrics().Workers
 }
 
 // tickInterval is the period OnTick asks gnet for.

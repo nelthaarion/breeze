@@ -57,9 +57,9 @@ const (
 // Set it before the server starts. A server reads it once, when it begins to listen.
 type Config struct {
 	// EventLoops is how many gnet event loops serve connections. Zero keeps the server's own
-	// default: Breeze runs one loop per worker in its pool, and the JSON-RPC server lets its
-	// multiCore argument decide (one loop, or one per usable CPU). A negative value counts as
-	// zero; a value above [MaxEventLoops] is lowered to it.
+	// default: Breeze runs one loop per worker in its pool. Without a pool, Breeze and
+	// the JSON-RPC server both let multiCore decide (one loop, or one per usable CPU).
+	// A negative value counts as zero; a value above [MaxEventLoops] is lowered to it.
 	EventLoops int
 
 	// LoadBalancing is how a newly accepted connection is assigned to an event loop. The zero

@@ -6,6 +6,18 @@ All changes made to the Breeze framework.
 
 ## [Unreleased]
 
+### Server without a worker pool (#73)
+
+#### Fixed
+
+- **`breeze.New(router, nil)` could not start.** `Run` read the pool's worker count on its way to
+  gnet to size the event loops, through a nil pointer when there was no pool, so the server died
+  before it bound its port, although `dispatch`, the WebSocket queue and the pool probe all treat
+  a missing pool as supported. A server without a pool now leaves the loop count to gnet (one
+  loop, or one per core with `multiCore`) unless `SetEngineConfig` names one, and
+  `(*WorkerPool).Metrics` answers the zero snapshot for a nil pool. `New`'s documentation says
+  what a nil pool means; it had been attached to an unexported constant and was not shown.
+
 ### Middleware audit: logger, recovery, security, CORS, compression, locale, JWT, OAuth2
 
 CI findings first, then the middleware review.

@@ -10,8 +10,8 @@ package mcp_test
 // both were wrong.
 //
 // The span batches below are shaped to cross the aggregator's genuine incident
-// thresholds â€” at least ten windowed calls and a windowed error rate over ten
-// percent â€” so the blast radius reported by breeze_explain_incident is one the
+// thresholds — at least ten windowed calls and a windowed error rate over ten
+// percent — so the blast radius reported by breeze_explain_incident is one the
 // aggregator really computed, not a value this test arranged to be trivially
 // non-empty.
 //
@@ -153,7 +153,7 @@ func withFleetCreds(base string, extra map[string]any) map[string]any {
 //     default does not silently hide it.
 //
 // The failing path is repeated enough times to clear minWindowCalls, because
-// below that floor the aggregator refuses to raise an incident at all â€” by
+// below that floor the aggregator refuses to raise an incident at all — by
 // design, since one failure against an idle service reads as a 100% error rate.
 func ingestFixtureSpans(base string) error {
 	var batch []fleet.Span
@@ -337,7 +337,7 @@ func postHeartbeat(base string, hb fleet.Heartbeat) error {
 	return nil
 }
 
-// â”€â”€â”€ tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── tests ───────────────────────────────────────────────────────────────────
 
 func TestGetTopologyReadsTheRealServiceGraph(t *testing.T) {
 	f := startFleetFixture(t)
@@ -460,7 +460,7 @@ func TestGetTracesFiltersAreActuallyAppliedByTheServer(t *testing.T) {
 	}
 
 	// A filter that matches nothing must say so, and must say that filters were
-	// the reason â€” otherwise an agent reads it as "the aggregator is empty".
+	// the reason — otherwise an agent reads it as "the aggregator is empty".
 	got, _, isErr = callLiveTool(t, "breeze_get_traces",
 		withFleetCreds(f.base, map[string]any{"service": "no-such-service"}))
 	if isErr {
@@ -480,8 +480,8 @@ func TestGetTracesFiltersAreActuallyAppliedByTheServer(t *testing.T) {
 //
 // The root cause is not computed here and must not be: assemble.go picks the
 // deepest failing span and marks the ones above it as derived. This test asserts
-// the tool reports that choice, and specifically that it reports inventory â€”
-// which is deepest â€” rather than gateway, which fails first and is what a naive
+// the tool reports that choice, and specifically that it reports inventory —
+// which is deepest — rather than gateway, which fails first and is what a naive
 // "first error wins" reimplementation would pick.
 func TestGetTraceReadsTheAggregatorsOwnRootCause(t *testing.T) {
 	f := startFleetFixture(t)
@@ -669,7 +669,7 @@ func TestExplainIncidentComposesTheAggregatorsOwnAnalysis(t *testing.T) {
 	}
 
 	// No contract violation was ingested, so the explanation must say the
-	// payloads matched rather than staying silent â€” the absence of a violation is
+	// payloads matched rather than staying silent — the absence of a violation is
 	// itself a finding, because it rules out a shape mismatch.
 	if !strings.Contains(explanation, "No contract violation") {
 		t.Errorf("the explanation does not rule contract violations in or out:\n%s", explanation)
@@ -855,7 +855,7 @@ func TestFleetResponseShapesMatchTheAggregatorsOwnTypes(t *testing.T) {
 	assertKeys("aggregator.AffectedService", aggregator.AffectedService{},
 		"service", "hops", "dependency_error_rate", "attributed_share")
 
-	// The Entry flag is omitempty, so it is only present when true â€” assert it
+	// The Entry flag is omitempty, so it is only present when true — assert it
 	// on a value that has it set.
 	assertKeys("aggregator.Node{Entry:true}", aggregator.Node{Entry: true}, "entry")
 
@@ -903,7 +903,7 @@ func keysOf(shape map[string]any) []string {
 	return keys
 }
 
-// â”€â”€â”€ the aggregator_url a caller actually pastes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── the aggregator_url a caller actually pastes ─────────────────────────────
 
 // TestFleetToolsAcceptAMountURLAsWellAsAnOrigin is the fix for the most likely
 // aggregator_url mistake, and the reason it was worth fixing rather than documenting.
@@ -912,7 +912,7 @@ func keysOf(shape map[string]any) []string {
 // fleet.TracerConfig.AggregatorURL, dashboard.Config.FleetAggregatorURL, and
 // provision_fleet's own returned aggregator_url are all "http://host:9000/fleet". These
 // tools take an origin plus a separate base_path. So the value a caller has to hand
-// produces /fleet/fleet/api/... â€” and the 404 that follows reports "the fleet aggregator
+// produces /fleet/fleet/api/... — and the 404 that follows reports "the fleet aggregator
 // feature is not installed", which is false and points at the wrong thing entirely.
 func TestFleetToolsAcceptAMountURLAsWellAsAnOrigin(t *testing.T) {
 	fixture := startFleetFixture(t)

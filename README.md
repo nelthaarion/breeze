@@ -90,7 +90,7 @@ on as an afterthought.
 
 ## 📦 Installation
 
-Requires **Go 1.27.3** or later.
+Requires **Go 1.27.4** or later.
 
 ```bash
 go get github.com/nelthaarion/breeze/v2

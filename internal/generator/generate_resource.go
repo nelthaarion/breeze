@@ -86,7 +86,7 @@ func writeResourceHandlerFile(name, plural, pathBase string, fields []field, act
 	return writeResourceHandlerFileTo(target, "", name, plural, pathBase, fields, actions, force)
 }
 
-// writeResourceHandlerFile writes the handler file to the destination the
+// writeResourceHandlerFileTo writes the handler file to the destination the
 // generator resolved.
 //
 // The default-destination form is writeResourceHandlerFileForName below; this

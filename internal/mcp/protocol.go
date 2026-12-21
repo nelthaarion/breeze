@@ -37,12 +37,8 @@ const modernProtocolVersion = "2026-07-28"
 // some key their per-server configuration on it, so it is effectively API.
 const serverName = "breeze"
 
-// initializeResult is the response to initialize.
-//
-// Capabilities is a nested object rather than a list of booleans because that is
-// how MCP versions itself: a client reads the presence of a key, not its value,
-// so declaring tools as an empty object is how a server says "I have tools"
-// without promising anything about future sub-capabilities.
+// serverDiscoverResult is the response to server/discover, the capability
+// discovery call the 2026-07-28 protocol uses in place of initialize.
 type serverDiscoverResult struct {
 	ProtocolVersion    string             `json:"protocolVersion"`
 	Capabilities       serverCapabilities `json:"capabilities"`
@@ -51,6 +47,12 @@ type serverDiscoverResult struct {
 	BreezeCapabilities *capabilityReport  `json:"breezeCapabilities,omitempty"`
 }
 
+// initializeResult is the response to initialize.
+//
+// Capabilities is a nested object rather than a list of booleans because that is
+// how MCP versions itself: a client reads the presence of a key, not its value,
+// so declaring tools as an empty object is how a server says "I have tools"
+// without promising anything about future sub-capabilities.
 type initializeResult struct {
 	ProtocolVersion string             `json:"protocolVersion"`
 	Capabilities    serverCapabilities `json:"capabilities"`

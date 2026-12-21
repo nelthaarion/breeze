@@ -40,14 +40,6 @@ func (r resolved) close() {
 	}
 }
 
-// normalize turns the raw wildcard capture from a route into a cleaned,
-// root-relative name, without touching the filesystem.
-//
-// Keeping this half pure matters twice over. It lets signature
-// verification and authorisation run against the final name before a
-// single syscall is spent, so an unauthenticated flood costs no disk I/O;
-// and it makes every traversal rule testable without a temp directory.
-//
 // decodePath performs only URL decoding and the byte-limit check. Opaque
 // tokens use it too, so a forged oversized token is rejected before crypto
 // work and a valid token cannot bypass the mount's path budget.
@@ -68,6 +60,14 @@ func (m *mount) decodePath(raw string) (string, error) {
 	return name, nil
 }
 
+// normalize turns the raw wildcard capture from a route into a cleaned,
+// root-relative name, without touching the filesystem.
+//
+// Keeping this half pure matters twice over. It lets signature
+// verification and authorisation run against the final name before a
+// single syscall is spent, so an unauthenticated flood costs no disk I/O;
+// and it makes every traversal rule testable without a temp directory.
+//
 // The order of the checks is the security property. Decoding happens
 // first, so that %2e%2e%2f cannot smuggle a traversal past a cleaner that
 // only understands literal dots. Cleaning happens before any filesystem

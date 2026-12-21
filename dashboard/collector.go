@@ -312,6 +312,12 @@ func (c *Collector) invalidateTableCache(table string) {
 // Config returns the active configuration.
 func (c *Collector) Config() Config { return c.cfg }
 
+// maxUniqueIPs caps the unique-viewer set. The address comes from
+// X-Forwarded-For, which any client can set to any value, and this runs on every
+// request before authentication — without a cap, a loop of random header values
+// grows the map until the process is killed.
+const maxUniqueIPs = 100000
+
 // trackUniqueIP records a client IP for unique-viewer counting.
 // The set is persisted to storage on save.
 //
@@ -320,12 +326,6 @@ func (c *Collector) Config() Config { return c.cfg }
 // the write lock. The earlier version took the write lock unconditionally, which
 // put a global exclusive mutex on the request path of every deployment sitting
 // behind a proxy (i.e. every deployment that sends X-Forwarded-For).
-// maxUniqueIPs caps the unique-viewer set. The address comes from
-// X-Forwarded-For, which any client can set to any value, and this runs on every
-// request before authentication — without a cap, a loop of random header values
-// grows the map until the process is killed.
-const maxUniqueIPs = 100000
-
 func (c *Collector) trackUniqueIP(ip string) {
 	// X-Forwarded-For is "client, proxy1, proxy2": the first hop is the client.
 	if comma := strings.IndexByte(ip, ','); comma >= 0 {

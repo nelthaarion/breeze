@@ -74,19 +74,10 @@ func (s *Breeze) registerCoreDiagnostics() {
 	diag.Register(diagServer, s.serverProbe)
 }
 
-// staticProbe reports the static-file mounts.
-//
-// Separate from the router probe even though a static mount *is* a route, because
-// the question is different: the router probe answers "is my routing table what I
-// think it is", and this one answers "why is this file 404ing". The two facts that
-// answer the second are the root directory each prefix maps to and whether the
-// directory exists — and neither is recoverable from a wildcard route.
-//
-// The existence check is a stat per mount, at read time only. That is I/O in a
-// probe, which the package rule warns against; it is admissible here because it is
-// a single local stat of a directory, cannot block on anything remote, and is the
-// entire content of the answer. A missing root is by far the most common cause of
-// a static mount serving nothing.
+// serverProbe reports the listener: the host and port Run was given, the configured
+// event-loop count and the request-body limit, the connection-protection settings
+// with their rejection counters when protection is on, and how many connections
+// are open.
 func (s *Breeze) serverProbe() diag.Report {
 	if s == nil {
 		return diag.Off("no Breeze server is registered")
@@ -116,6 +107,19 @@ func (s *Breeze) serverProbe() diag.Report {
 		s.ListenHost(), s.ListenPort(), s.MaxRequestBody()), detail)
 }
 
+// staticProbe reports the static-file mounts.
+//
+// Separate from the router probe even though a static mount *is* a route, because
+// the question is different: the router probe answers "is my routing table what I
+// think it is", and this one answers "why is this file 404ing". The two facts that
+// answer the second are the root directory each prefix maps to and whether the
+// directory exists — and neither is recoverable from a wildcard route.
+//
+// The existence check is a stat per mount, at read time only. That is I/O in a
+// probe, which the package rule warns against; it is admissible here because it is
+// a single local stat of a directory, cannot block on anything remote, and is the
+// entire content of the answer. A missing root is by far the most common cause of
+// a static mount serving nothing.
 func (s *Breeze) staticProbe() diag.Report {
 	if s == nil || s.Router == nil {
 		return diag.Off("no router is registered, so nothing is serving static files")

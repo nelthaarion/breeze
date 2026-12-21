@@ -239,7 +239,7 @@ func runListeners[T any](b *Bus, e *entry, ctx *Context, snap []*listener[T], ev
 	return ran, stopped, err
 }
 
-// invoke runs one listener with panic recovery.
+// invokeListener runs one listener with panic recovery.
 //
 // Recovery lives in its own function so the deferred recover is scoped to
 // a single listener: a panic unwinds only that call, and the loop in

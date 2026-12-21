@@ -141,5 +141,8 @@ func benchMount(b *testing.B, size int) (*mount, resolved) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	// Registered after b.TempDir, so it runs before the directory is removed: the
+	// descriptor has to be closed by then, or Windows refuses to delete the file.
+	b.Cleanup(res.close)
 	return m, res
 }

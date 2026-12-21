@@ -28,11 +28,6 @@ import "github.com/nelthaarion/go-json-plus"
 // support whatever was asked for would be worse than a visible mismatch.
 const protocolVersion = "2024-11-05"
 
-// modernProtocolVersion is the current stateless HTTP protocol revision. Legacy
-// stdio/HTTP clients continue to use protocolVersion; the network transport
-// selects this revision when MCP-Protocol-Version is 2026-07-28.
-const modernProtocolVersion = "2026-07-28"
-
 // serverName identifies this server in the handshake. Clients display it, and
 // some key their per-server configuration on it, so it is effectively API.
 const serverName = "breeze"

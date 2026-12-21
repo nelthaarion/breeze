@@ -59,8 +59,6 @@ const (
 	// timelineMaxLimit bounds a list, which carries a summary of each and is otherwise limited
 	// only by the dashboard's request buffer.
 	timelineMaxLimit = 200
-	// timelineRootStep is the one step the framework records itself.
-	timelineRootStep = "Request Received"
 )
 
 // liveTimelineStep mirrors dashboard.TimelineStep's JSON.

@@ -100,9 +100,8 @@ type Collector struct {
 	// every-request counter. See paddedCounter.
 	//
 	// The rest are cold (sampler-driven or per-session) and can share.
-	requestsTotal  paddedCounter
-	errorsTotal    atomic.Int64
-	activeSessions atomic.Int64
+	requestsTotal paddedCounter
+	errorsTotal   atomic.Int64
 
 	// Cache stats counters (incremented by middleware/cache.go via hooks).
 	cacheHits   atomic.Int64

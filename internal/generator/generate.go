@@ -168,7 +168,9 @@ Validation (resource only):
   storing whatever arrived:
 
     name:string:required,min=2,max=40
-    role:string:required,oneof=admin editor viewer
+    "role:string:required,oneof=admin editor viewer"
+
+  Quote fields containing spaces so the shell passes each as one argument.
 
   Rules:      required, email, min=N, max=N, oneof=a b c
   Inferred:   a string field given no rules gets "required", and one named
@@ -196,7 +198,7 @@ Output overrides (every kind that writes a Go file):
 
 Examples:
   breeze generate resource User name:string email:string age:int
-  breeze generate resource User name:string:required,min=2 role:string:oneof=admin viewer
+  breeze generate resource User name:string:required,min=2 "role:string:oneof=admin viewer"
   breeze generate handler Session --methods=list,create --path=/auth/sessions
   breeze generate model Order total:float64 placed_at:time.Time
   breeze generate model User name:string --filename user_model.go --package models

@@ -341,10 +341,10 @@ A dedicated fast path — an upgraded connection carries **zero** HTTP
 overhead, and an HTTP‑only server never even probes for one.
 
 ```go
-hub := app.WebSocket("/ws", &breeze.WSHandlerFunc{
+app.WebSocket("/ws", &breeze.WSHandlerFunc{
 	Connect: func(c *breeze.WSConn) { c.SendText("welcome!") },
 	Message: func(c *breeze.WSConn, op byte, payload []byte) {
-		hub.BroadcastExcept(op, payload, c) // fan out to everyone else
+		app.Hub().BroadcastExcept(op, payload, c) // fan out to everyone else
 	},
 })
 ```

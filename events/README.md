@@ -22,7 +22,7 @@
 ## Installation
 
 ```bash
-go get  github.com/nelthaarion/breeze/v2/events
+go get github.com/nelthaarion/breeze/v2/events
 ```
 
 ## Quick Start

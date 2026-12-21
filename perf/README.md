@@ -2,7 +2,7 @@
 
 Reproduces the measurements in `PERFORMANCE.md`. It is a separate Go module (`go.mod` here), so `go build ./...` at the repository root does not touch it.
 
-Needs Linux (WSL is fine), Go 1.27.3, Python 3 and [wrk](https://github.com/wg/wrk) on PATH.
+Needs Linux (WSL is fine), Go 1.27.4, Python 3 and [wrk](https://github.com/wg/wrk) on PATH.
 
     ./run_ab.sh /path/to/original/checkout /path/to/this/checkout plain json rest api rest
 

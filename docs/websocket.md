@@ -25,18 +25,20 @@ for one.
 ```go
 app := breeze.New(breeze.NewRouter(), breeze.NewEventLoopWorkerPool(runtime.NumCPU()))
 
-hub := app.WebSocket("/ws", &breeze.WSHandlerFunc{
+app.WebSocket("/ws", &breeze.WSHandlerFunc{
 	Connect: func(c *breeze.WSConn) { c.SendText("welcome") },
 	Message: func(c *breeze.WSConn, op byte, payload []byte) {
-		hub.BroadcastExcept(op, payload, c) // everyone but the sender
+		app.Hub().BroadcastExcept(op, payload, c) // everyone but the sender
 	},
 	Close: func(c *breeze.WSConn, code uint16, reason string) {},
 })
 ```
 
-`app.WebSocket(path, handler)` returns the shared `*WSHub`. A handler is either a struct that
-implements `WSHandler` (`OnConnect`, `OnMessage`, `OnClose`) or a `*WSHandlerFunc` with the
-callbacks you care about; a nil callback is skipped.
+`app.WebSocket(path, handler)` returns the shared `*WSHub`. Inside a callback, `app.Hub()`
+returns that same hub. Before the first WebSocket route is registered, `app.Hub()` returns `nil`.
+
+A handler is either a struct that implements `WSHandler` (`OnConnect`, `OnMessage`, `OnClose`)
+or a `*WSHandlerFunc` with the callbacks you care about; a nil callback is skipped.
 
 ## What a handler is promised
 

@@ -78,6 +78,7 @@ func (c *contractTransport) Read(p []byte) (int, error) {
 
 func isTemporary(err error) bool {
 	var ne net.Error
+	//lint:ignore SA1019 the contract under test is crypto/tls's own use of Temporary.
 	return errors.As(err, &ne) && ne.Temporary()
 }
 

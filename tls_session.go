@@ -466,6 +466,8 @@ func (s *tlsSession) readDone(err error) error {
 		s.h.stats.closeNotifyRecv.Add(1)
 		return nil
 	}
+	//lint:ignore SA1019 crypto/tls decides whether a read error is fatal by Temporary()
+	// (see tlsWouldBlock), so the transport has to answer the same question here.
 	if ne, ok := err.(net.Error); ok && ne.Temporary() {
 		return nil
 	}

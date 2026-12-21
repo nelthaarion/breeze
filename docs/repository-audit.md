@@ -22,7 +22,7 @@ function-length pass, and a fence-aware Markdown link check.
 
 ## 1. Top-level layout
 
-`go.mod` is ` github.com/nelthaarion/breeze/v2`, so the repo root **is** the
+`go.mod` is `github.com/nelthaarion/breeze/v2`, so the repo root **is** the
 `breeze` package. Go convention: root and subdirectories = public API,
 `internal/` = unimportable outside the module, `cmd/` = binaries.
 

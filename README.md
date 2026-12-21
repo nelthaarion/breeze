@@ -93,7 +93,7 @@ on as an afterthought.
 Requires **Go 1.27.3** or later.
 
 ```bash
-go get  github.com/nelthaarion/breeze/v2
+go get github.com/nelthaarion/breeze/v2
 ```
 
 Pulls in **gnet v2** for the event loop, **go‑json** for fast marshaling,
@@ -203,7 +203,7 @@ A `rails`‑style CLI: **`new`** scaffolds a project, **`generate`** writes code
 you edit, **`add`** wires in a framework feature that already exists.
 
 ```bash
-go install  github.com/nelthaarion/breeze/v2/cmd/breeze@latest
+go install github.com/nelthaarion/breeze/v2/cmd/breeze@latest
 
 breeze new myapp                       # minimal REST API
 breeze new myapp --template=views      # + templates, layouts, components

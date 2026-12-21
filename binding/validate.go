@@ -279,10 +279,11 @@ func checkMax(val reflect.Value, argStr string) bool {
 	return true
 }
 
-// checkEmail validates a simple email format.
-// This is a pragmatic check; for production, consider a more robust approach.
+// emailRegex is the pattern checkEmail accepts.
 var emailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$`)
 
+// checkEmail validates a simple email format.
+// This is a pragmatic check; for production, consider a more robust approach.
 func checkEmail(val reflect.Value) bool {
 	if val.Kind() != reflect.String {
 		return false

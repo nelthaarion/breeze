@@ -38,9 +38,6 @@ type RateLimiterOptions struct {
 	KeyFunc func(*breeze.Context) string
 }
 
-// staleAfter is how long a client entry may sit idle before prune() evicts it.
-const staleAfter = 10 * time.Minute
-
 // pruneInterval is how often prune() sweeps the clients map.
 const pruneInterval = time.Minute
 

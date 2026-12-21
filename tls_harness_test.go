@@ -203,7 +203,6 @@ type memConn struct {
 	peer     net.Conn // the server side of the pipe
 	wq       chan []byte
 	isClosed bool
-	closeErr error
 	opened   bool
 	addr     net.Addr
 	// discard drops writes instead of queueing them for the pipe; benchmarks set it

@@ -128,9 +128,6 @@ func httpRequestPrefix(b []byte) prefixMatch {
 	return prefixNo
 }
 
-// looksLikeHTTP reports whether b starts like an HTTP/1.x request line.
-func looksLikeHTTP(b []byte) bool { return httpRequestPrefix(b) == prefixYes }
-
 // tlsAlertHandshakeFailure is a plaintext fatal handshake_failure alert, sent before a
 // handshake is refused for admission (rate or concurrency), so the client sees a TLS
 // error instead of a reset.

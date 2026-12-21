@@ -39,7 +39,6 @@ const (
 var (
 	errTLSHandshakeTimeout = errors.New("tls: handshake timed out")
 	errTLSBudget           = errors.New("tls: connection exceeded its memory budget")
-	errTLSNotEstablished   = errors.New("tls: connection is not established")
 )
 
 // tlsWouldBlock is the transport's "no more bytes now". crypto/tls leaves its state

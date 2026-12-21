@@ -301,17 +301,6 @@ func newContext(ctx context.Context, workflow, executionID, correlationID string
 	}
 }
 
-// withCtx returns a shallow copy governed by a different context.
-//
-// The copy shares the metadata map and the mutex by pointer, which is
-// the entire point: a value stored by one step must be visible to the
-// next, and to steps running beside it in the same level.
-func (c *Context) withCtx(ctx context.Context) *Context {
-	cp := *c
-	cp.Ctx = ctx
-	return &cp
-}
-
 // forStep returns the Context a step (or its condition, or its compensation)
 // is handed: governed by ctx, and carrying the step's own name and attempt.
 // Metadata stays shared with the rest of the execution.

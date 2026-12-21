@@ -157,6 +157,19 @@ func TestResolveFeatureName(t *testing.T) {
 	}
 }
 
+func TestAddTypoDiagnostic(t *testing.T) {
+	err := runAdd([]string{"dashbord"})
+	if err == nil {
+		t.Fatal("expected an unknown feature error")
+	}
+	// Check the rendered punctuation, independently of how it is encoded in the source.
+	line, _, _ := strings.Cut(err.Error(), "\n")
+	const want = "unknown feature \"dashbord\" \u2014 did you mean \"dashboard\"?"
+	if line != want {
+		t.Fatalf("first diagnostic line = %q, want %q", line, want)
+	}
+}
+
 func TestSuggestFeature(t *testing.T) {
 	// Within the two-edit cutoff.
 	if s := suggestFeature("dashboad"); !strings.Contains(s, `"dashboard"`) {

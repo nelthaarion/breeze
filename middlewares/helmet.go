@@ -60,8 +60,8 @@ type SecurityOptions struct {
 	XDownloadOptions string
 }
 
-// SecurityOff, as the value of a SecurityOptions field passed to Merge, removes that
-// header from the result. No header has the single character "-" as a real value.
+// SecurityOff is the value that, in a SecurityOptions field passed to Merge, removes
+// that header from the result. No header has the single character "-" as a real value.
 const SecurityOff = "-"
 
 // securityHeaders lists every header SecurityOptions can set, in the order they are

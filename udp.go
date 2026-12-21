@@ -30,9 +30,19 @@ func (f DatagramHandlerFunc) OnDatagram(src netip.AddrPort, p []byte, reply UDPS
 	f(src, p, reply)
 }
 
-// Optional UDP lifecycle hooks. Every hook must be non-blocking.
+// The optional UDP lifecycle hooks. A DatagramHandler may implement any of them,
+// and every hook must be non-blocking.
+
+// UDPBootHandler is implemented by a handler that wants OnBoot, called once when
+// the server has bound its addresses and can send.
 type UDPBootHandler interface{ OnBoot() }
+
+// UDPTickHandler is implemented by a handler that wants OnTick, called with the
+// current time once every UDPConfig.TickInterval.
 type UDPTickHandler interface{ OnTick(time.Time) }
+
+// UDPShutdownHandler is implemented by a handler that wants OnShutdown, called once
+// when the server's engine is shutting down.
 type UDPShutdownHandler interface{ OnShutdown() }
 
 // SourceLimiter admits datagrams before the application callback. Allow must

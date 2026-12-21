@@ -84,7 +84,8 @@ func TestActiveBlockSurvivesASprayOfNewAddresses(t *testing.T) {
 }
 
 func TestHashPassIsCheapAndDeterministic(t *testing.T) {
-	if string(hashPass("hunter2")) != string(hashPass("hunter2")) {
+	first, second := hashPass("hunter2"), hashPass("hunter2")
+	if string(first) != string(second) {
 		t.Fatal("same password must hash identically within a process")
 	}
 	if string(hashPass("hunter2")) == string(hashPass("hunter3")) {

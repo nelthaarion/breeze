@@ -50,8 +50,9 @@ func (p TCPProtocolFuncs) OnClose(c *TCPConn, err error) {
 	}
 }
 
-// Zero limits select 4 MiB frames, 8 MiB pending bytes, two-minute idle and
-// thirty-second handshake timeouts. Negative values disable the corresponding limit.
+// TCPConfig configures a TCPServer. Zero limits select 4 MiB frames, 8 MiB pending
+// bytes, two-minute idle and thirty-second handshake timeouts. Negative values
+// disable the corresponding limit.
 type TCPConfig struct {
 	Addresses                                   []string
 	EventLoops                                  int

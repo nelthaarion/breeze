@@ -190,8 +190,11 @@ func TestAnEmptyHostListensOnIPv4Here(t *testing.T) {
 		t.Errorf("the listener accepted a connection and answered nothing: %d bytes, %v", n, err)
 	}
 
-	addr := *s.listenAddr.Load()
-	_ = gnetplus.Stop(context.Background(), addr)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Stop(ctx); err != nil {
+		t.Errorf("Stop: %v", err)
+	}
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

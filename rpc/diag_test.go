@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/nelthaarion/breeze/v2/diag"
-	"github.com/nelthaarion/gnetplus/v2"
 )
 
 func TestProbeReportsAnEmptyMethodTableAsDegraded(t *testing.T) {
@@ -201,11 +200,9 @@ func TestProbeReportsAListenerThatNeverStarted(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		// Take the listener that did come up down again, so neither it nor its goroutine
 		// outlives the test.
-		if addr := s.listenAddr.Load(); addr != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = gnetplus.Stop(ctx, *addr)
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Stop(ctx)
 		t.Fatal("Run did not fail on a port that is already in use: the bind succeeded, so the test cannot show the failure")
 	}
 

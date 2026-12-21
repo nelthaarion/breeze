@@ -71,6 +71,11 @@ func TestHeartbeatErrorRateIsNotSkewedBySampling(t *testing.T) {
 	}
 	run(func(ctx *breeze.Context) error { return errors.New("one real failure") })
 
+	// The window is given a length. A hundred in-memory requests finish inside one
+	// step of a coarse clock, and RPS over a window measured as empty is zero by
+	// definition, which is the next test's subject and not this one's.
+	tr.lastHeartbeatAt = time.Now().Add(-time.Second)
+
 	tr.sendHeartbeat(context.Background())
 	hbs := rt.exportedHeartbeats()
 	if len(hbs) == 0 {

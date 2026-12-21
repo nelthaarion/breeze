@@ -16,7 +16,7 @@ import (
 //     for most of what people write.
 //   - A local package named `middleware` collides with the framework's
 //     `middleware "github.com/nelthaarion/breeze/v2/middlewares"` alias in any
-//     generated file that imports both â€” and features_generated.go imports the
+//     generated file that imports both — and features_generated.go imports the
 //     framework one for nine of its features.
 //
 // So this prints the exact router.Use line instead of writing it.
@@ -38,7 +38,7 @@ func generateMiddleware(modulePath, name string, args []string) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "// %s returns a middleware that ... (describe the behaviour).\n//\n", name)
 	b.WriteString("// The chain only advances when ctx.Next() is called, so returning without\n")
-	b.WriteString("// calling it short-circuits the request â€” that is how a middleware rejects\n")
+	b.WriteString("// calling it short-circuits the request — that is how a middleware rejects\n")
 	b.WriteString("// one. Set the status and write the body first. ctx.Abort() does the same\n")
 	b.WriteString("// thing explicitly and also stops any outer middleware from continuing.\n")
 	b.WriteString("//\n")

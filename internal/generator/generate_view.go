@@ -46,12 +46,12 @@ func generateView(modulePath, name string, args []string) error {
 	// with the command that fixes it.
 	//
 	// A `new --template=views` scaffold builds its engine as a local in main(),
-	// which no generated block can reach â€” package scope is the requirement, not
+	// which no generated block can reach — package scope is the requirement, not
 	// merely having an engine. Adding the block on top of that scaffold is
 	// supported, but its router.View("/", ...) shadows the scaffold's, so the
 	// message says so rather than letting the surprise happen at runtime.
 	if !hasBlock(featuresFileName, featureMarkerPrefix, "templates") {
-		return fmt.Errorf("no package-scope template engine in this project â€” run `breeze add templates` first\n"+
+		return fmt.Errorf("no package-scope template engine in this project — run `breeze add templates` first\n"+
 			"       (it declares the `Templates` var that serving a generated view requires)\n"+
 			"       If you scaffolded with --template=views, its engine is a local in main()\n"+
 			"       and unreachable from %s; adding the block will also take over \"/\"", featuresFileName)

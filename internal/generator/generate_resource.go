@@ -31,7 +31,7 @@ func generateResource(modulePath, name string, args []string) error {
 		return fmt.Errorf("usage: breeze generate resource <Name> field:type[:rules] [field:type ...]")
 	}
 
-	// Inferred rules, unless the caller opted out. Explicit rules always win â€”
+	// Inferred rules, unless the caller opted out. Explicit rules always win —
 	// withValidationDefaults only fills fields that carry none.
 	if !*noValidate {
 		fields = withValidationDefaults(fields)
@@ -158,7 +158,7 @@ func writeResourceHandlerFileTo(target outputTarget, modulePath, name, plural, p
 		b.WriteString("}\n\n")
 	}
 
-	b.WriteString("// In-memory store for scaffolding only â€” replace with real persistence\n// before production use.\n")
+	b.WriteString("// In-memory store for scaffolding only — replace with real persistence\n// before production use.\n")
 	fmt.Fprintf(&b, "var (\n\t%sMu sync.RWMutex\n\t%sStore = []%sResponse{}\n", nameLower, nameLower, name)
 	if want["create"] {
 		fmt.Fprintf(&b, "\t%sNextID = 1\n", nameLower)
@@ -260,7 +260,7 @@ func writeBindFailure(b *strings.Builder, nameLower string, validated bool) {
 }
 
 // writeStruct emits a request struct. A field's validate tag is included when
-// it has one â€” that tag is the entire mechanism binding.Bind validates through,
+// it has one — that tag is the entire mechanism binding.Bind validates through,
 // so omitting it is what made `generate resource` advertise validation and
 // produce none.
 func writeStruct(b *strings.Builder, typeName string, fields []field) {

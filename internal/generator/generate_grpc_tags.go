@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// generate_grpc_tags.go â€” Phase 3: struct tag analysis.
+// generate_grpc_tags.go — Phase 3: struct tag analysis.
 //
 // This file implements scanning of Go source files for struct types
 // referenced by _GRPC methods (request and response types). For each
@@ -20,30 +20,30 @@ import (
 //
 // Tag semantics:
 //
-//      grpc:"name"      â€” controls the generated protobuf field name. Defaults
+//      grpc:"name"      — controls the generated protobuf field name. Defaults
 //                         to lower-camel-case of the Go field name if absent.
-//      grpc:"-"         â€” the field is omitted from the generated protobuf
+//      grpc:"-"         — the field is omitted from the generated protobuf
 //                         message entirely (like json:"-").
-//      grpc:"name,1"    â€” field name "name" with explicit field number 1.
+//      grpc:"name,1"    — field name "name" with explicit field number 1.
 //                         Field numbers are assigned automatically in
 //                         declaration order starting at 1 if not specified.
 //
-// Type mapping (Go â†’ protobuf):
+// Type mapping (Go → protobuf):
 //
-//      string           â†’ string
-//      bool             â†’ bool
-//      int32            â†’ int32
-//      int, int64       â†’ int64
-//      uint32           â†’ uint32
-//      uint, uint64     â†’ uint64
-//      float32          â†’ float
-//      float64           â†’ double
-//      []byte           â†’ bytes
-//      time.Time        â†’ google.protobuf.Timestamp
-//      []T              â†’ repeated T
-//      map[string]T     â†’ map<string, T>
-//      named struct T   â†’ T (message reference)
-//      *T               â†’ T (treated as optional)
+//      string           → string
+//      bool             → bool
+//      int32            → int32
+//      int, int64       → int64
+//      uint32           → uint32
+//      uint, uint64     → uint64
+//      float32          → float
+//      float64           → double
+//      []byte           → bytes
+//      time.Time        → google.protobuf.Timestamp
+//      []T              → repeated T
+//      map[string]T     → map<string, T>
+//      named struct T   → T (message reference)
+//      *T               → T (treated as optional)
 //
 // Types not in this table cause generation to fail with a clear error.
 
@@ -57,7 +57,7 @@ type grpcField struct {
 	FieldNumber int    // protobuf field number (1-based, assigned in declaration order)
 	Repeated    bool   // true for slices (repeated in protobuf)
 	IsMessage   bool   // true if the field is a message reference (nested struct)
-	Omit        bool   // true if grpc:"-" â€” field is skipped
+	Omit        bool   // true if grpc:"-" — field is skipped
 }
 
 // grpcStruct describes a Go struct type that will become a protobuf message.
@@ -71,7 +71,7 @@ type grpcStruct struct {
 // scanStructs finds struct type definitions for the given type names by
 // walking Go source files in the project root + handlers/ directory.
 //
-// Returns a map of type name â†’ *grpcStruct. If a referenced type is not
+// Returns a map of type name → *grpcStruct. If a referenced type is not
 // found, returns an error naming the missing type.
 func scanStructs(typeNames []string) (map[string]*grpcStruct, error) {
 	if len(typeNames) == 0 {
@@ -129,7 +129,7 @@ func scanStructs(typeNames []string) (map[string]*grpcStruct, error) {
 		}
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("struct type(s) not found: %s â€” define them in a .go file in the project root or handlers/ directory", strings.Join(missing, ", "))
+		return nil, fmt.Errorf("struct type(s) not found: %s — define them in a .go file in the project root or handlers/ directory", strings.Join(missing, ", "))
 	}
 
 	return found, nil
@@ -185,7 +185,7 @@ func parseStruct(name string, structType *ast.StructType, file string) *grpcStru
 		goType := exprString(field.Type)
 		protoType, isMessage, repeated, err := mapGoTypeToProto(goType)
 		if err != nil {
-			// Unknown type â€” skip the field but record nothing.
+			// Unknown type — skip the field but record nothing.
 			// Phase 4 will make this an error.
 			continue
 		}
@@ -199,7 +199,7 @@ func parseStruct(name string, structType *ast.StructType, file string) *grpcStru
 			}
 			grpcTag := parseStructTag(tag, "grpc")
 
-			// grpc:"-" â†’ omit this field.
+			// grpc:"-" → omit this field.
 			if grpcTag == "-" {
 				continue
 			}
@@ -327,7 +327,7 @@ func (t structTag) Get(key string) string {
 // message references). repeated is true for slices. Pointer types are
 // treated as their underlying type (protobuf 3 has no pointers).
 func mapGoTypeToProto(goType string) (protoType string, isMessage bool, repeated bool, err error) {
-	// Handle slices first: []T â†’ repeated T
+	// Handle slices first: []T → repeated T
 	if strings.HasPrefix(goType, "[]") {
 		inner := goType[2:]
 		pt, msg, _, e := mapGoTypeToProto(inner)
@@ -337,14 +337,14 @@ func mapGoTypeToProto(goType string) (protoType string, isMessage bool, repeated
 		return pt, msg, true, nil
 	}
 
-	// Handle pointers: *T â†’ T (protobuf 3 has no pointers)
+	// Handle pointers: *T → T (protobuf 3 has no pointers)
 	if strings.HasPrefix(goType, "*") {
 		return mapGoTypeToProto(goType[1:])
 	}
 
-	// Handle maps: map[K]V â†’ map<K, V>
+	// Handle maps: map[K]V → map<K, V>
 	if strings.HasPrefix(goType, "map[") {
-		// Parse map[K]V â€” find the matching ].
+		// Parse map[K]V — find the matching ].
 		depth := 1
 		i := 4
 		for i < len(goType) && depth > 0 {
@@ -402,7 +402,7 @@ func mapGoTypeToProto(goType string) (protoType string, isMessage bool, repeated
 		return "", false, false, fmt.Errorf("interface{} is not supported in protobuf messages")
 	}
 
-	// Qualified types: pkg.Type â†’ Type (assume it's a message reference)
+	// Qualified types: pkg.Type → Type (assume it's a message reference)
 	if idx := strings.LastIndex(goType, "."); idx >= 0 {
 		base := goType[idx+1:]
 		return base, true, false, nil
@@ -414,13 +414,13 @@ func mapGoTypeToProto(goType string) (protoType string, isMessage bool, repeated
 }
 
 // lowerCamel converts a PascalCase or CamelCase identifier to lowerCamelCase.
-// e.g. "UserName" â†’ "userName", "ID" â†’ "id", "HTTPServer" â†’ "httpServer".
+// e.g. "UserName" → "userName", "ID" → "id", "HTTPServer" → "httpServer".
 func lowerCamel(s string) string {
 	if s == "" {
 		return s
 	}
 	// Lowercase the first rune. If the first two are both uppercase,
-	// lowercase the first (e.g. "ID" â†’ "id", "HTTPServer" â†’ "httpServer").
+	// lowercase the first (e.g. "ID" → "id", "HTTPServer" → "httpServer").
 	runes := []rune(s)
 	runes[0] = toLowerRune(runes[0])
 	return string(runes)
@@ -439,7 +439,7 @@ func toLowerRune(r rune) rune {
 // scanned for grpc tags.
 //
 // For streaming methods, the StreamType is also a message struct (the
-// element type sent/received over the stream) â€” it must be collected
+// element type sent/received over the stream) — it must be collected
 // and generated as a protobuf message, not treated as an opaque interface.
 func collectStructTypes(iface *grpcInterface) []string {
 	seen := make(map[string]bool)

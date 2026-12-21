@@ -13,7 +13,7 @@ package generator
 //
 //	model Order field shipping_address references unknown type AddressBook
 //
-// which names the model, the field and the type â€” the three things needed to
+// which names the model, the field and the type — the three things needed to
 // find it in the config.
 
 import (
@@ -76,7 +76,7 @@ func (c *ProjectConfig) validateFleet() []string {
 			c.Fleet.Transport, strings.Join(fleetTransports, ", ")))
 	case !slices.Contains(fleetImplementedTransports, c.Fleet.Transport):
 		errs = append(errs, fmt.Sprintf(
-			"fleet.transport %q is defined by the Fleet specification but has no transport implementation in the fleet package yet, so it cannot be generated â€” currently generatable: %s",
+			"fleet.transport %q is defined by the Fleet specification but has no transport implementation in the fleet package yet, so it cannot be generated — currently generatable: %s",
 			c.Fleet.Transport, strings.Join(fleetImplementedTransports, ", ")))
 	}
 
@@ -88,7 +88,7 @@ func (c *ProjectConfig) validateFleet() []string {
 			c.Fleet.Backend, strings.Join(fleetBackends, ", ")))
 	} else if c.Fleet.Transport == "events" && !slices.Contains(fleetImplementedBackends, c.Fleet.Backend) {
 		errs = append(errs, fmt.Sprintf(
-			"fleet.backend %q has no implementation in the events package yet â€” currently generatable: %s",
+			"fleet.backend %q has no implementation in the events package yet — currently generatable: %s",
 			c.Fleet.Backend, strings.Join(fleetImplementedBackends, ", ")))
 	}
 
@@ -100,7 +100,7 @@ func (c *ProjectConfig) validateFleet() []string {
 	}
 
 	// The ws transport dials aggregator_ws_url and falls back to HTTP if it
-	// cannot. A wrong scheme here would therefore not fail loudly at startup â€”
+	// cannot. A wrong scheme here would therefore not fail loudly at startup —
 	// it would silently export over the fallback for the life of the process,
 	// which is the failure mode most likely to be mistaken for working.
 	if c.Fleet.Transport == "ws" {
@@ -128,7 +128,7 @@ func (c *ProjectConfig) validateJSONRPC() []string {
 	}
 	if c.JSONRPC.Port == c.Server.Port {
 		errs = append(errs, fmt.Sprintf(
-			"jsonrpc.port %d is the same as server.port â€” JSON-RPC listens on its own gnet listener and cannot share the HTTP port",
+			"jsonrpc.port %d is the same as server.port — JSON-RPC listens on its own gnet listener and cannot share the HTTP port",
 			c.JSONRPC.Port))
 	}
 	if c.JSONRPC.MaxMessageBytes < 0 {
@@ -141,10 +141,10 @@ func (c *ProjectConfig) validateJSONRPC() []string {
 			errs = append(errs, "jsonrpc.methods contains an empty method name")
 			continue
 		}
-		// The spec reserves the rpc. prefix for internal methods (Â§4).
+		// The spec reserves the rpc. prefix for internal methods (§4).
 		if strings.HasPrefix(m, "rpc.") {
 			errs = append(errs, fmt.Sprintf(
-				"jsonrpc method %q uses the rpc. prefix, which JSON-RPC 2.0 Â§4 reserves for internal methods", m))
+				"jsonrpc method %q uses the rpc. prefix, which JSON-RPC 2.0 §4 reserves for internal methods", m))
 		}
 		if seen[m] {
 			errs = append(errs, fmt.Sprintf("jsonrpc method %q is listed twice", m))
@@ -154,7 +154,7 @@ func (c *ProjectConfig) validateJSONRPC() []string {
 
 	// A blocking method must be one of the declared methods. Otherwise the
 	// generated code would register a handler function that was never
-	// scaffolded, and the project would not compile â€” or, if the name merely
+	// scaffolded, and the project would not compile — or, if the name merely
 	// differs in case or spelling from a real one, that method would quietly
 	// stay on the event loop, which is the failure this list exists to prevent.
 	for _, b := range c.JSONRPC.BlockingMethods {
@@ -333,8 +333,8 @@ func validateFieldType(model string, f FieldConfig, models map[string]bool) erro
 
 // parseTypeExpr reduces a Go type expression to the named types inside it.
 //
-// The composite forms are peeled off recursively â€” *T, []T, map[K]V and any
-// nesting of them â€” leaving the identifiers that have to resolve. Returning the
+// The composite forms are peeled off recursively — *T, []T, map[K]V and any
+// nesting of them — leaving the identifiers that have to resolve. Returning the
 // names rather than a tree is enough for validation and for deciding which
 // models a model depends on, and avoids duplicating go/types for no gain.
 //
@@ -476,8 +476,8 @@ func (m ModelConfig) ModelRefs(models map[string]bool) []string {
 //
 // Ordering matters for deterministic output, and determinism is why ties are
 // broken by name rather than by map iteration order. Reference cycles are not
-// an error â€” Go handles mutually recursive struct types through pointers, and
-// refusing them would reject legal models â€” so a cycle is emitted in name order
+// an error — Go handles mutually recursive struct types through pointers, and
+// refusing them would reject legal models — so a cycle is emitted in name order
 // instead of failing.
 func (c *ProjectConfig) ResolveModelOrder() ([]ModelConfig, error) {
 	byName := make(map[string]ModelConfig, len(c.Models))

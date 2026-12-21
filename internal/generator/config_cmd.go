@@ -9,7 +9,7 @@ package generator
 //
 // The design constraint is that --config must not become a second way to say
 // everything. A command that already takes its inputs positionally keeps doing
-// so; the config file supplies the settings that have nowhere else to live â€”
+// so; the config file supplies the settings that have nowhere else to live —
 // the module path, and the feature configuration a project wants applied
 // repeatably rather than typed once.
 
@@ -71,7 +71,7 @@ func extractConfigFlag(args []string) (path string, rest []string, err error) {
 // and is entitled to know it was not there, rather than having the command
 // silently proceed on defaults. A breeze.yaml found in the working directory is
 // used without being asked for, which is what makes the file worth keeping in a
-// repository â€” but its absence is not an error, because most projects do not
+// repository — but its absence is not an error, because most projects do not
 // have one.
 func resolveConfigPath(explicit string) (string, error) {
 	if explicit != "" {
@@ -292,7 +292,7 @@ func configFlagsFor(name string, cfg ProjectConfig) []string {
 // The schema is broader than the generators, and validation cannot catch this
 // class of problem: `websocket.rooms: true` is a valid boolean in a valid
 // section, so it passes every check and then changes nothing about the emitted
-// code. That is the worst kind of configuration bug â€” the file says one thing,
+// code. That is the worst kind of configuration bug — the file says one thing,
 // the project does another, and nothing anywhere disagrees out loud.
 //
 // Listing them is the honest alternative to either silently dropping them or
@@ -302,24 +302,24 @@ func unsupportedConfigKeys(cfg ProjectConfig) []string {
 
 	if cfg.WebSocket.Enabled && cfg.WebSocket.Rooms {
 		unsupported = append(unsupported,
-			"websocket.rooms â€” the generated handler has no room registry; use breeze.Rooms in your own code")
+			"websocket.rooms — the generated handler has no room registry; use breeze.Rooms in your own code")
 	}
 	// middleware.secret is read by no generator, and that is deliberate: the
 	// jwt feature takes --secret-env, the *name* of an environment variable, so
 	// the signing key is never written into a source file. A literal secret in
 	// YAML would be committed. Saying so matters more than the other entries
-	// here â€” the user believes they have configured authentication.
+	// here — the user believes they have configured authentication.
 	for _, m := range cfg.Middleware {
 		if m.Secret != "" {
 			unsupported = append(unsupported, fmt.Sprintf(
-				"middleware.%s.secret â€” secrets are read from the environment, not generated into source; "+
+				"middleware.%s.secret — secrets are read from the environment, not generated into source; "+
 					"set the variable named by the feature's --secret-env instead", m.Name))
 		}
 	}
 
 	if cfg.Fleet.Enabled && cfg.Fleet.Backend != "" && cfg.Fleet.Backend != "memory" {
 		unsupported = append(unsupported,
-			"fleet.backend â€” only the in-memory span store is generated; a persistent store is aggregator-side configuration")
+			"fleet.backend — only the in-memory span store is generated; a persistent store is aggregator-side configuration")
 	}
 	return unsupported
 }

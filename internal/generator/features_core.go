@@ -2,7 +2,7 @@ package generator
 
 // Core subsystem features: the ones that stand up long-lived infrastructure
 // rather than wrapping requests. Their generated blocks declare the package
-// handles â€” EventBus, ObsCollector, DashboardCollector, WorkflowEngine â€” that
+// handles — EventBus, ObsCollector, DashboardCollector, WorkflowEngine — that
 // other features and the user's own code reference by name.
 //
 // Priorities put the handle producers before their consumers: events (5) and
@@ -44,7 +44,7 @@ func registerEvents() {
 				var cfg strings.Builder
 				fmt.Fprintf(&cfg, "\t\tContinueOnError: %t,\n", *continueOnError)
 				// Metrics is on for the zero-value Config, so the off switch is
-				// DisableMetrics â€” Config.normalize resolves the pair as
+				// DisableMetrics — Config.normalize resolves the pair as
 				// `Metrics = !DisableMetrics` and would overwrite `Metrics:
 				// false` right back to true.
 				if !*metrics {
@@ -68,8 +68,8 @@ func registerEvents() {
 
 				body := `// EventBus is this application's event bus.
 //
-// The framework publishes here too â€” requests, WebSocket lifecycle, workflow
-// steps â€” so keeping one bus for your own events means every subscriber and
+// The framework publishes here too — requests, WebSocket lifecycle, workflow
+// steps — so keeping one bus for your own events means every subscriber and
 // the dashboard's Events page see a single stream.
 //
 // Publish and subscribe with the generic helpers, which take the bus as their
@@ -91,7 +91,7 @@ func setupEvents(app *breeze.Breeze, router *breeze.Router) {
 					"Run `breeze generate event <Name> [field:type...]` to scaffold an event type.",
 				}
 				if *async {
-					notes = append(notes, "Async dispatch means Emit returns before listeners finish â€” use EmitAsyncWaitBus where you need to observe their errors.")
+					notes = append(notes, "Async dispatch means Emit returns before listeners finish — use EmitAsyncWaitBus where you need to observe their errors.")
 				}
 				return featureOutput{Body: body, Imports: imports, Notes: notes}, nil
 			}
@@ -188,8 +188,8 @@ func registerDashboard() {
 				}
 
 				body := fmt.Sprintf(`// DashboardCollector is the dashboard's data sink. Register your own
-// connections, jobs and health checks on it â€” RegisterConnection,
-// RegisterJob, RegisterTask, RegisterHealthCheck, SetDBInspector â€” and they
+// connections, jobs and health checks on it — RegisterConnection,
+// RegisterJob, RegisterTask, RegisterHealthCheck, SetDBInspector — and they
 // show up alongside the framework's own panels.
 var DashboardCollector *dashboard.Collector
 
@@ -200,7 +200,7 @@ func setupDashboard(app *breeze.Breeze, router *breeze.Router) {
 	DashboardCollector = dashboard.Install(app, router, cfg)
 
 	// The middleware is what records requests. It has to wrap the routes it
-	// measures, so it must be registered before they run â€” which is what this
+	// measures, so it must be registered before they run — which is what this
 	// feature's ordering guarantees.
 	router.Use(dashboard.Middleware(DashboardCollector))%s
 }`, *basePath, strings.TrimRight(extra.String(), "\n"), attach)
@@ -208,7 +208,7 @@ func setupDashboard(app *breeze.Breeze, router *breeze.Router) {
 				notes := []string{fmt.Sprintf("Dashboard at %s", *basePath)}
 				switch {
 				case *noAuth:
-					notes = append(notes, "Auth is disabled â€” do not expose this build publicly.")
+					notes = append(notes, "Auth is disabled — do not expose this build publicly.")
 				case *user != "" || *pass != "":
 					notes = append(notes, "Dashboard credentials were embedded by flags. Prefer BREEZE_DASHBOARD_USERNAME/BREEZE_DASHBOARD_PASSWORD for deployed builds so secrets are not committed to source.")
 				default:
@@ -309,8 +309,8 @@ func setupWorkflow(app *breeze.Breeze, router *breeze.Router) {
 %s	})
 
 	// Register your definitions here. Register returns an error for a
-	// malformed definition â€” a duplicate step name, a dependency on a step
-	// that does not exist â€” so it is worth failing loudly at boot:
+	// malformed definition — a duplicate step name, a dependency on a step
+	// that does not exist — so it is worth failing loudly at boot:
 	//
 	//	if err := WorkflowEngine.Register(workflows.Signup()); err != nil {
 	//		log.Fatalf("workflow: %%v", err)
@@ -343,7 +343,7 @@ const workflowKeepFinished = %d
 
 				notes := []string{
 					fmt.Sprintf("workflowKeepFinished = %d: how many finished executions the in-memory store keeps (0 = unlimited). Choose it for your traffic.", *maxFinished),
-					"Call ShutdownWorkflow() on your shutdown path â€” in-flight runs are dropped otherwise.",
+					"Call ShutdownWorkflow() on your shutdown path — in-flight runs are dropped otherwise.",
 					"Scaffold a definition with `breeze generate workflow <Name> --steps=a,b,c`.",
 				}
 				if !ctx.HasEvents {
@@ -369,7 +369,7 @@ func registerTuning() {
 	// Inline execution runs handlers directly on the gnet event loop, saving
 	// the hand-off to the worker pool. That is a real latency win for handlers
 	// that only touch memory, and a way to stall every connection on the same
-	// loop for any handler that does I/O â€” a database call, an outbound HTTP
+	// loop for any handler that does I/O — a database call, an outbound HTTP
 	// request, a file read. Leave it off unless you know every handler is
 	// non-blocking.
 	app.SetInlineExecution(%t)
@@ -381,7 +381,7 @@ func registerTuning() {
 }`, *inline, *zeroCopy)
 
 				notes := []string{
-					"Worker-pool size is set in main.go where NewEventLoopWorkerPool is called â€” it is passed to breeze.New, so it cannot be changed from here.",
+					"Worker-pool size is set in main.go where NewEventLoopWorkerPool is called — it is passed to breeze.New, so it cannot be changed from here.",
 				}
 				if *inline {
 					notes = append(notes, "Inline execution is ON: a single blocking handler now stalls every connection sharing its event loop.")
@@ -397,7 +397,7 @@ func registerTuning() {
 
 // sqlDrivers maps the --driver flag to the blank import and database/sql
 // driver name. Breeze deliberately depends on no SQL driver, so the generated
-// runner is where one gets chosen â€” and it lands in the user's go.mod, not
+// runner is where one gets chosen — and it lands in the user's go.mod, not
 // breeze's.
 var sqlDrivers = map[string]struct {
 	Import string
@@ -433,7 +433,7 @@ func registerMigrator() {
 			return func(ctx featureCtx) (featureOutput, error) {
 				d, ok := sqlDrivers[*driver]
 				if !ok {
-					return featureOutput{}, fmt.Errorf("unknown driver %q â€” must be one of: %s",
+					return featureOutput{}, fmt.Errorf("unknown driver %q — must be one of: %s",
 						*driver, strings.Join(sqlDriverNames(), ", "))
 				}
 
@@ -446,7 +446,7 @@ func registerMigrator() {
 						fmt.Sprintf("Wrote cmd/migrate/main.go using the %s driver.", *driver),
 						fmt.Sprintf("Run `go get %s` (or `go mod tidy`) to add the driver to go.mod.", d.Import),
 						"Set BREEZE_DATABASE_URL, then `breeze migrate up` / `breeze migrate status` / `breeze migrate down 1`.",
-						"`breeze migrate` shells out to this binary â€” it is what makes those subcommands work at all, since the CLI itself has no driver compiled in.",
+						"`breeze migrate` shells out to this binary — it is what makes those subcommands work at all, since the CLI itself has no driver compiled in.",
 					},
 				}, nil
 			}
@@ -457,13 +457,13 @@ func registerMigrator() {
 // migratorRunner builds cmd/migrate/main.go. Placeholders are substituted
 // rather than formatted with %s so the runner's own printf verbs stay literal.
 func migratorRunner(driverImport, driverName string) string {
-	const tmpl = `// Code generated by ` + "`breeze add migrator`" + `. Safe to edit â€” the CLI will not
+	const tmpl = `// Code generated by ` + "`breeze add migrator`" + `. Safe to edit — the CLI will not
 // rewrite this file.
 //
 // Why this exists: database/sql resolves a driver by name from the drivers
 // registered in the binary that opens the connection. Breeze depends on no SQL
-// driver â€” pulling in Postgres, MySQL and SQLite so the CLI can open any of
-// them would put all three in every project's dependency graph â€” so the
+// driver — pulling in Postgres, MySQL and SQLite so the CLI can open any of
+// them would put all three in every project's dependency graph — so the
 // ` + "`breeze`" + ` binary cannot talk to your database. This one can, because it
 // blank-imports the driver you chose, and ` + "`breeze migrate`" + ` runs it for you.
 //
@@ -588,7 +588,7 @@ func run(args []string, dir, driver, dsn string, timeout time.Duration) error {
 			// applied, so the schema no longer matches what is on disk.
 			// Re-running will not fix it: the row is already recorded.
 			if e.ChecksumMismatch {
-				mark += "  !! checksum mismatch â€” file edited after apply"
+				mark += "  !! checksum mismatch — file edited after apply"
 			}
 			fmt.Printf("  %04d  %-40s %s\n", e.Version, e.Name, mark)
 		}

@@ -4,7 +4,7 @@ package generator
 // video streaming, WebSocket endpoints, and the template engine.
 //
 // Their priorities sit above the middleware band (120-160) because route
-// registration is order-independent â€” Router.Use rebuilds every route's chain
+// registration is order-independent — Router.Use rebuilds every route's chain
 // on each call, so a route added here still picks up middleware registered at
 // priority 10. What the ordering does buy is a stable, readable call list.
 
@@ -185,7 +185,7 @@ func SignVideo(name string, ttl time.Duration) string {
 				}
 				if *signed {
 					notes = append(notes,
-						"Set VIDEO_SIGNING_SECRET â€” with signing on, an unsigned request is rejected.",
+						"Set VIDEO_SIGNING_SECRET — with signing on, an unsigned request is rejected.",
 						"Build URLs with SignVideo(name, ttl).")
 				}
 
@@ -223,7 +223,7 @@ func registerWebSocket() {
 				if *broadcast {
 					handleBody = `			// Relay to everyone, including the sender. Hub().Broadcast
 			// walks every live connection, so the cost grows with the
-			// number of clients â€” fan out from a queue instead once that
+			// number of clients — fan out from a queue instead once that
 			// number gets large.
 			WSHub.Broadcast(opcode, payload)`
 				}
@@ -251,7 +251,7 @@ func setupWebsocket(app *breeze.Breeze, router *breeze.Router) {
 
 				notes := []string{
 					fmt.Sprintf("Endpoint at %s.", *path),
-					"payload aliases the read buffer, which is reused once the callback returns â€” copy anything you keep.",
+					"payload aliases the read buffer, which is reused once the callback returns — copy anything you keep.",
 					"Scaffold a richer handler with `breeze generate ws <Name>`.",
 				}
 				return featureOutput{Body: body, Notes: notes}, nil
@@ -332,7 +332,7 @@ func setupTemplates(app *breeze.Breeze, router *breeze.Router) {
 				layoutPath := strings.TrimPrefix(strings.TrimPrefix(*layout, "./"), "/")
 
 				// Preload errors on a directory with no templates, and the
-				// generated setup treats that as fatal â€” so a layout and one
+				// generated setup treats that as fatal — so a layout and one
 				// view have to ship with the block.
 				files := map[string]string{
 					layoutPath:               templatesLayoutHTML,
@@ -347,7 +347,7 @@ func setupTemplates(app *breeze.Breeze, router *breeze.Router) {
 					Notes: []string{
 						fmt.Sprintf("Scaffolded %s and %s/home.html; the root route renders it.", layoutPath, views),
 						"Add pages with router.View(pattern, Templates, viewName, dataFn).",
-						"DevMode reparses on every request â€” turn it off for production builds.",
+						"DevMode reparses on every request — turn it off for production builds.",
 					},
 				}, nil
 			}

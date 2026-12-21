@@ -3,8 +3,8 @@ package generator
 // Helpers shared by the `breeze generate` stub writers.
 //
 // Every generator here follows the same shape: build source into a
-// strings.Builder, hand it to writeGeneratedGoFile, and â€” where the stub needs
-// wiring â€” upsert a marker block into one of the two generated files. Keeping
+// strings.Builder, hand it to writeGeneratedGoFile, and — where the stub needs
+// wiring — upsert a marker block into one of the two generated files. Keeping
 // that in one place means a new generator is a template plus a flag set.
 //
 // A caution that applies to all of them: format.Source validates syntax, not
@@ -111,7 +111,7 @@ func writeGeneratedTextFile(path, content string, force bool) error {
 	}
 
 	if _, err := os.Stat(path); err == nil && !force {
-		return fmt.Errorf("%s already exists â€” pass --force to overwrite", path)
+		return fmt.Errorf("%s already exists — pass --force to overwrite", path)
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return err
@@ -158,7 +158,7 @@ func lowerFirst(s string) string {
 	return strings.ToLower(s[:1]) + s[1:]
 }
 
-// identFrom turns a free-form token â€” a workflow step name, a job label â€” into
+// identFrom turns a free-form token — a workflow step name, a job label — into
 // a Go identifier fragment. "charge-card" and "charge card" both become
 // ChargeCard, so a step list can be typed the way it reads.
 func identFrom(s string) string {
@@ -188,7 +188,7 @@ func identFrom(s string) string {
 // requireIdent validates a name that will become part of a Go identifier.
 func requireIdent(kind, name string) error {
 	if identFrom(name) == "" || !token.IsIdentifier(identFrom(name)) {
-		return fmt.Errorf("invalid %s %q â€” it must contain at least one letter or digit", kind, name)
+		return fmt.Errorf("invalid %s %q — it must contain at least one letter or digit", kind, name)
 	}
 	return nil
 }
@@ -205,6 +205,6 @@ func printNotes(notes []string) {
 	}
 	fmt.Println()
 	for _, n := range notes {
-		fmt.Printf("  â€¢ %s\n", n)
+		fmt.Printf("  • %s\n", n)
 	}
 }

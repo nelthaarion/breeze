@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// generate_grpc.go â€” gRPC generator with file-based detection + grpc_type metadata.
+// generate_grpc.go — gRPC generator with file-based detection + grpc_type metadata.
 //
 // Detection rules (revised):
 //
@@ -20,7 +20,7 @@ import (
 //     These files are "gRPC interface files".
 //
 //  2. Every interface type declared in a `_grpc.go` file is treated as a
-//     gRPC service. There is NO `_GRPC` suffix requirement on methods â€”
+//     gRPC service. There is NO `_GRPC` suffix requirement on methods —
 //     being in a `_grpc.go` file is sufficient.
 //
 //  3. Each method's gRPC call type is determined by a `grpc_type` comment
@@ -40,7 +40,7 @@ import (
 //
 //     If no `grpc_type` comment is present, the method defaults to `Unary`.
 //
-//  4. Generation depends on grpc_type â€” each method is generated as the
+//  4. Generation depends on grpc_type — each method is generated as the
 //     appropriate gRPC shape (unary, server-stream, client-stream, bidi).
 //
 // Directories excluded from scanning: generated/, vendor/, .git/, and
@@ -126,7 +126,7 @@ func generateGRPC(modulePath, name string, args []string) error {
 	}
 
 	if len(ifaces) == 0 {
-		return fmt.Errorf("no interface named %q found in any *_grpc.go file â€” define your interface in a file ending in _grpc.go (e.g. user_grpc.go)", name)
+		return fmt.Errorf("no interface named %q found in any *_grpc.go file — define your interface in a file ending in _grpc.go (e.g. user_grpc.go)", name)
 	}
 
 	// Validate each method's signature based on its grpc_type.
@@ -155,7 +155,7 @@ func generateGRPC(modulePath, name string, args []string) error {
 		iface := &ifaces[i]
 		fmt.Printf("Generating gRPC files for %s (%d method(s)):\n", iface.Name, len(iface.Methods))
 		for _, m := range iface.Methods {
-			fmt.Printf("  %s â€” %s\n", m.Name, m.Kind)
+			fmt.Printf("  %s — %s\n", m.Name, m.Kind)
 		}
 		if err := generateGRPCFiles(modulePath, iface, *force); err != nil {
 			return err
@@ -173,12 +173,12 @@ func generateGRPC(modulePath, name string, args []string) error {
 		fmt.Printf("     %s.Register%sServer(srv, %s.New%sGRPCServer(impl))\n",
 			iface.Name, iface.Name, iface.Name, iface.Name)
 	}
-	fmt.Printf("\nNote: re-running `breeze generate grpc %s` is safe â€” pass --force\n", name)
+	fmt.Printf("\nNote: re-running `breeze generate grpc %s` is safe — pass --force\n", name)
 	fmt.Printf("to overwrite existing generated files.\n")
 	return nil
 }
 
-// â”€â”€â”€ Interface scanning â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Interface scanning ──────────────────────────────────────────────────────
 
 // scanGRPCInterfaces recursively walks the entire project for files ending
 // in `_grpc.go`, parses them, and looks for an interface named `name`.
@@ -317,11 +317,11 @@ func grpcTypeToKind(grpcType string) grpcMethodKind {
 	case "bidirectional", "bidi", "bidi-stream", "bidistreaming":
 		return grpcBidiStream
 	default:
-		return grpcUnary // unknown â†’ default to unary
+		return grpcUnary // unknown → default to unary
 	}
 }
 
-// â”€â”€â”€ Signature validation (type-driven) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Signature validation (type-driven) ──────────────────────────────────────
 
 // validateGRPCMethod validates a method's signature based on its grpc_type.
 // The grpc_type (already parsed) determines the expected shape:
@@ -333,7 +333,7 @@ func grpcTypeToKind(grpcType string) grpcMethodKind {
 func validateGRPCMethod(ifaceName string, m *grpcMethod) error {
 	fail := func(rule string) error {
 		return fmt.Errorf(
-			"%s.%s: invalid signature for grpc_type=%q â€” %s\n"+
+			"%s.%s: invalid signature for grpc_type=%q — %s\n"+
 				"  got: %s(%s) (%s)\n"+
 				"  expected shape: %s",
 			ifaceName, m.Name, m.GrpcType, rule,
@@ -432,7 +432,7 @@ func expectedShape(kind grpcMethodKind) string {
 	}
 }
 
-// â”€â”€â”€ Type helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Type helpers ────────────────────────────────────────────────────────────
 
 func isContextType(typeStr string) bool {
 	return typeStr == "context.Context" || typeStr == "Context"
@@ -477,7 +477,7 @@ func stripPointerType(typeStr string) string {
 	return strings.TrimPrefix(typeStr, "*")
 }
 
-// â”€â”€â”€ Method signature parsing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Method signature parsing ────────────────────────────────────────────────
 
 func parseMethodSignature(name string, typ ast.Expr) grpcMethod {
 	fnType, ok := typ.(*ast.FuncType)

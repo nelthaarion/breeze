@@ -4,7 +4,7 @@ package generator
 // server.
 //
 // This wires the rpc package the same way `add websocket` wires the WebSocket
-// hub â€” a package-scope handle plus a setup function the dispatcher calls â€” but
+// hub — a package-scope handle plus a setup function the dispatcher calls — but
 // two properties of the rpc package make the generated body different in ways
 // worth stating, because both are invisible at the call site and both produce a
 // silently broken project when got wrong.
@@ -13,7 +13,7 @@ package generator
 // peer of the HTTP layer rather than something mounted inside it. Calling it
 // from the dispatcher would mean app.Run is never reached: the process would
 // serve JSON-RPC perfectly and never open the HTTP port. So the generated setup
-// starts it in a goroutine, and the error is logged rather than dropped â€”
+// starts it in a goroutine, and the error is logged rather than dropped —
 // "address already in use" is the likely one, and swallowing it produces a
 // process that looks healthy while one of its two listeners is missing.
 //
@@ -37,7 +37,7 @@ func registerJSONRPC() {
 		Name:    "jsonrpc",
 		Summary: "JSON-RPC 2.0 listener on its own port, with method scaffolds",
 		// Between websocket (150) and templates (160). The exact slot barely
-		// matters â€” this listener is not in the HTTP middleware chain at all â€”
+		// matters — this listener is not in the HTTP middleware chain at all —
 		// but it must not tie with another feature, or the dispatcher's call
 		// order would depend on how the registry map happened to be walked.
 		Priority: 155,
@@ -90,7 +90,7 @@ func validateRPCFeature(cfg JSONRPCConfig) error {
 	// Compare against the schema's own default HTTP port only if the user left
 	// it there; otherwise the clash test belongs to config validation.
 	if cfg.Port == probe.Server.Port {
-		return fmt.Errorf("--port %d is the default HTTP port â€” JSON-RPC needs its own listener and cannot share it", cfg.Port)
+		return fmt.Errorf("--port %d is the default HTTP port — JSON-RPC needs its own listener and cannot share it", cfg.Port)
 	}
 	if errs := probe.validateJSONRPC(); len(errs) > 0 {
 		return fmt.Errorf("%s", errs[0])
@@ -98,7 +98,7 @@ func validateRPCFeature(cfg JSONRPCConfig) error {
 
 	// Every blocking method must be one of the scaffolded ones, or the
 	// generated code would register a handler for a method that has no
-	// scaffold â€” or worse, silently not register it at all.
+	// scaffold — or worse, silently not register it at all.
 	declared := map[string]bool{}
 	for _, m := range cfg.Methods {
 		declared[m] = true
@@ -124,7 +124,7 @@ func buildJSONRPCOutput(cfg JSONRPCConfig) (featureOutput, error) {
 
 	b.WriteString(`// RPCServer is the JSON-RPC 2.0 server. Register further methods on it with
 // RPCServer.Register, or RPCServer.RegisterBlocking for anything that performs
-// I/O â€” a blocking handler on an event loop stalls every connection sharing it.
+// I/O — a blocking handler on an event loop stalls every connection sharing it.
 var RPCServer *rpc.Server
 
 `)
@@ -176,7 +176,7 @@ var RPCServer *rpc.Server
 	}
 
 	// Run blocks, so it cannot be called on the dispatcher's goroutine.
-	fmt.Fprintf(&b, `	// Run blocks â€” it owns its own gnet listener, since JSON-RPC is a peer of
+	fmt.Fprintf(&b, `	// Run blocks — it owns its own gnet listener, since JSON-RPC is a peer of
 	// the HTTP layer rather than a route inside it. On the dispatcher's
 	// goroutine it would mean app.Run is never reached and the HTTP port never
 	// opens, so it goes in a goroutine of its own.
@@ -193,7 +193,7 @@ var RPCServer *rpc.Server
 }`, cfg.Port, cfg.Port, cfg.Multicore)
 
 	// Handler scaffolds go in their own file rather than in the block, because
-	// they are code the developer is meant to edit â€” the same division `add`
+	// they are code the developer is meant to edit — the same division `add`
 	// uses everywhere else: blocks are wiring, files are yours.
 	files := map[string]string{}
 	if len(cfg.Methods) > 0 {
@@ -214,7 +214,7 @@ var RPCServer *rpc.Server
 	if len(cfg.BlockingMethods) > 0 {
 		notes = append(notes, fmt.Sprintf("Registered as blocking (run on the worker pool): %s.", strings.Join(cfg.BlockingMethods, ", ")))
 	} else {
-		notes = append(notes, "No blocking methods, so no worker pool is created â€” use --blocking for handlers that do I/O.")
+		notes = append(notes, "No blocking methods, so no worker pool is created — use --blocking for handlers that do I/O.")
 	}
 	notes = append(notes, "Notifications (requests with no id) get no reply; ctx.IsNotification() reports which you are in.")
 
@@ -279,7 +279,7 @@ import (
 		if blocking[m] {
 			b.WriteString("//\n// Registered with RegisterBlocking, so this runs on the worker pool rather\n// than an event loop: I/O here is safe.\n")
 		} else {
-			b.WriteString("//\n// Registered with Register, so this runs directly on the event loop. Keep it\n// non-blocking â€” no database calls, no outbound HTTP â€” or move it to\n// --blocking, or every connection on that loop waits behind it.\n")
+			b.WriteString("//\n// Registered with Register, so this runs directly on the event loop. Keep it\n// non-blocking — no database calls, no outbound HTTP — or move it to\n// --blocking, or every connection on that loop waits behind it.\n")
 		}
 
 		fmt.Fprintf(&b, `func %s(ctx *rpc.Context) {

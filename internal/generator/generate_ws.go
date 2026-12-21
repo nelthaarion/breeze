@@ -10,7 +10,7 @@ import (
 //
 // The wiring goes into features_generated.go rather than routes_generated.go
 // because app.WebSocket is a method on *breeze.Breeze, and only the features
-// dispatcher receives that â€” RegisterGeneratedRoutes is handed the router
+// dispatcher receives that — RegisterGeneratedRoutes is handed the router
 // alone. The block name is prefixed (`wsChat`) so it can never collide with a
 // feature registered by `breeze add`.
 func generateWS(modulePath, name string, args []string) error {
@@ -63,7 +63,7 @@ func generateWS(modulePath, name string, args []string) error {
 	b.WriteString("// opcode is breeze.WsOpText or breeze.WsOpBinary.\n")
 	fmt.Fprintf(&b, "func (h *%s) OnMessage(conn *breeze.WSConn, opcode byte, payload []byte) {\n", name)
 	b.WriteString("\tif opcode != breeze.WsOpText {\n")
-	b.WriteString("\t\t// Binary frame â€” handle or ignore.\n")
+	b.WriteString("\t\t// Binary frame — handle or ignore.\n")
 	b.WriteString("\t\treturn\n")
 	b.WriteString("\t}\n\n")
 	b.WriteString("\t// Echo back to the sender. Replace with real routing.\n")

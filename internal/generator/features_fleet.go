@@ -9,7 +9,7 @@ package generator
 // parameterised over one shape.
 //
 // The wiring itself is modelled on cmd/fleet-example/gateway, which is a working
-// service rather than a sketch â€” the ordering constraint below (Fleet middleware
+// service rather than a sketch — the ordering constraint below (Fleet middleware
 // before anything that reads trace context) is copied from there because it was
 // derived by running it, not by reasoning about it.
 //
@@ -269,7 +269,7 @@ func fleetTransportExpr(cfg FleetConfig, gzip bool) (expr, imp string, err error
 		ctor := "httptransport.New"
 		if gzip {
 			// Gzip is worth it for span batches, which are highly compressible
-			// JSON, but it costs CPU on the exporting service â€” so it stays
+			// JSON, but it costs CPU on the exporting service — so it stays
 			// opt-in rather than becoming the default.
 			ctor = "httptransport.NewWithGzip"
 		}
@@ -294,7 +294,7 @@ func fleetTransportExpr(cfg FleetConfig, gzip bool) (expr, imp string, err error
 
 	case "events":
 		// Bus and Backend are left to the transport's own defaults, which
-		// resolve to events.Default â€” the bus the framework already publishes
+		// resolve to events.Default — the bus the framework already publishes
 		// to. Standing up a second bus here would split the stream in two.
 		//
 		// No Timeout field, so no "time" import for this arm; see the guard in
@@ -310,7 +310,7 @@ func fleetTransportExpr(cfg FleetConfig, gzip bool) (expr, imp string, err error
 		// project, and a future transport added to the allowlist without a case
 		// here should fail loudly at generation.
 		return "", "", fmt.Errorf(
-			"fleet transport %q has no generator â€” implemented: %s",
+			"fleet transport %q has no generator — implemented: %s",
 			cfg.Transport, strings.Join(fleetImplementedTransports, ", "))
 	}
 }

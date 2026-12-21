@@ -1,6 +1,6 @@
 package generator
 
-// `breeze version` â€” what this binary is, and what it will pin a new project
+// `breeze version` — what this binary is, and what it will pin a new project
 // to.
 //
 // The breeze version is the interesting one: `breeze new` writes it as a

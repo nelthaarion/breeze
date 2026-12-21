@@ -83,7 +83,7 @@ func resolveRoutePath(explicit, plural string) (string, error) {
 		return "", fmt.Errorf("invalid --path %q", explicit)
 	}
 	if strings.ContainsAny(p, " \t") {
-		return "", fmt.Errorf("invalid --path %q â€” route paths cannot contain whitespace", explicit)
+		return "", fmt.Errorf("invalid --path %q — route paths cannot contain whitespace", explicit)
 	}
 	return p, nil
 }

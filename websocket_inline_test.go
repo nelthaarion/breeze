@@ -162,6 +162,69 @@ func TestWebSocketModesPongDoesNotOvertakeAnApplicationWrite(t *testing.T) {
 	}
 }
 
+// TestInlinePongWaitsBehindAMessageStillQueued is the same promise in the one state
+// where the handler has not run yet: the queue's consumer is reserved but not started.
+// The upgrade puts every connection in that state, from before the 101 is queued until
+// the loop runs the drain it was woken for, and a peer that answers the 101 at once
+// has its first frames parsed inside that window. The message waits in the queue; a
+// Pong written straight from the parser would be on the wire before the reply to a
+// message that arrived ahead of the Ping.
+//
+// The test holds the queue itself, with the call the upgrade uses, so the window is
+// as long as it needs to be and the order does not depend on the scheduler.
+func TestInlinePongWaitsBehindAMessageStillQueued(t *testing.T) {
+	srv := newWSTestServer(t, 2, WSOptions{Inline: true}, wsEchoHandler(), 0)
+	peer := srv.dial(nil)
+
+	queueState := func(q *wsDispatchQueue) (queued int, running bool) {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return len(q.queue), q.running
+	}
+	waitUntil := func(what string, cond func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(wsTestTimeout); !cond(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+
+	// The connection's own OnConnect has to be out of the way first.
+	var q *wsDispatchQueue
+	waitUntil("the connection to be registered and idle", func() bool {
+		conns := srv.hub.Connections()
+		if len(conns) != 1 {
+			return false
+		}
+		q = conns[0].state.dispatch
+		queued, running := queueState(q)
+		return queued == 0 && !running
+	})
+
+	q.hold()
+	defer q.release() // idempotent: a failure below must not leave Stop waiting on the hold
+	var burst []byte
+	burst = append(burst, wsRawEncode(wsText("first"), true)...)
+	burst = append(burst, wsRawEncode(wsPing([]byte("second")), true)...)
+	peer.sendBytes(burst)
+
+	// Both frames have been parsed once the message and the reply to the Ping are
+	// queued. A Pong that was written from the parser never gets here.
+	waitUntil("the message and the Pong to be queued behind the held drain", func() bool {
+		queued, _ := queueState(q)
+		return queued == 2
+	})
+	q.release()
+
+	if f := peer.mustRecv(); f.opcode != wsOpText || string(f.payload) != "first" {
+		t.Fatalf("first frame = %+v, want the echo of \"first\"", f)
+	}
+	if f := peer.mustRecv(); f.opcode != wsOpPong || string(f.payload) != "second" {
+		t.Fatalf("second frame = %+v, want the Pong for \"second\"", f)
+	}
+}
+
 func TestInlineStopWaitsForOnClose(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})

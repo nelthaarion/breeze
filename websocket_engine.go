@@ -145,6 +145,11 @@ const (
 	wsEvClose
 	wsEvPing
 	wsEvPong
+
+	// wsEvWrite is not for the handler: it is a frame the engine owes the peer and
+	// could not write yet without overtaking what the handler will send for the
+	// events queued ahead of it. See deferWrite.
+	wsEvWrite
 )
 
 // wsEvent is one thing to hand a handler: a complete message, a control frame, or
@@ -285,6 +290,33 @@ func (q *wsDispatchQueue) release() {
 	q.held = false
 	q.mu.Unlock()
 	q.startDrain(false)
+}
+
+// deferWrite queues frame to be written by the drain, after the events already
+// waiting for it, and reports whether it did. It is for a reply the engine
+// generates while parsing, on a connection whose handlers run inline.
+//
+// Inline, a message is handled where it is parsed, so by the time the parser
+// reaches the Ping behind it the handler has already sent its answer, and a Pong
+// written then follows that answer. That stops being true while the queue has a
+// consumer that is not the parser: the drain the upgrade holds until the 101 is
+// queued and then starts with a wake-up, or the goroutine that takes over when
+// the loop is gone. The message is then appended behind OnConnect and handled
+// later, and a Pong written from the parser would reach the peer before the
+// answer to a message that arrived first. Travelling the same queue, it cannot.
+//
+// False means the caller writes the frame itself: nothing is waiting (the
+// ordinary case, and the fast one), the close has been queued and nothing is
+// delivered after it, or the queue is full. A full queue is not grown for a
+// reply; a peer cannot buy memory with Pings.
+func (q *wsDispatchQueue) deferWrite(frame []byte) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.running || q.sealed || len(q.queue) >= wsDispatchQueueDepth {
+		return false
+	}
+	q.queue = append(q.queue, wsEvent{kind: wsEvWrite, payload: frame})
+	return true
 }
 
 // push appends an event and starts a drain if none is running.
@@ -471,6 +503,11 @@ func (q *wsDispatchQueue) call(ev wsEvent) {
 		if h, ok := q.handler.(WSPongHandler); ok {
 			h.OnPong(q.wc, ev.payload)
 		}
+	case wsEvWrite:
+		// write, not writeOnLoop: this drain may be the goroutine fallback, and
+		// AsyncWrite is the one that is safe from anywhere. It also keeps the frame
+		// behind whatever the handlers before it sent.
+		_ = q.wc.write(ev.payload)
 	default:
 		q.message(ev)
 	}
@@ -892,7 +929,11 @@ frames:
 			frame.release()
 			if !closing {
 				if route.opts.Inline {
-					_ = wc.writeOnLoop(buildWSFrame(wsOpPong, payload))
+					// Behind a message whose handler has not run yet, the Pong waits
+					// its turn in the queue; otherwise it is written here.
+					if pong := buildWSFrame(wsOpPong, payload); !state.dispatch.deferWrite(pong) {
+						_ = wc.writeOnLoop(pong)
+					}
 				} else {
 					_ = wc.write(buildWSFrame(wsOpPong, payload))
 				}

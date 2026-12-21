@@ -552,7 +552,20 @@ func (j *jwk) verificationKey(allowed [algCount]bool) (*VerificationKey, error) 
 		if errX != nil || errY != nil || len(x) != 32 || len(y) != 32 {
 			return nil, errJWKUnusable
 		}
-		alg, pub = algES256, &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
+		// 0x04 || X || Y is the uncompressed SEC 1 point, which is what the standard
+		// library parses. It refuses a point that is not on the curve here, before
+		// the key exists, and nothing has to set the coordinates of a PublicKey by
+		// hand, which crypto/ecdsa has deprecated because it can build a key that is
+		// not one.
+		var point [1 + 32 + 32]byte
+		point[0] = 4
+		copy(point[1:33], x)
+		copy(point[33:], y)
+		ec, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point[:])
+		if err != nil {
+			return nil, errJWKUnusable
+		}
+		alg, pub = algES256, ec
 	case "RSA":
 		n, errN := b64Strict.DecodeString(j.N)
 		e, errE := b64Strict.DecodeString(j.E)
@@ -606,11 +619,14 @@ func JWKSDocument(keys ...*VerificationKey) ([]byte, error) {
 		case algEdDSA:
 			o.Kty, o.Crv, o.X = "OKP", "Ed25519", base64.RawURLEncoding.EncodeToString(k.ed)
 		case algES256:
-			var x, y [32]byte
-			k.ec.X.FillBytes(x[:])
-			k.ec.Y.FillBytes(y[:])
+			// The uncompressed point again: one 0x04 byte, then X and Y at their full
+			// 32 bytes each, which is the fixed width RFC 7518 §6.2.1 asks of a JWK.
+			point, err := k.ec.Bytes()
+			if err != nil || len(point) != 1+32+32 {
+				return nil, fmt.Errorf("jwks: key %q is not an encodable P-256 key", k.kid)
+			}
 			o.Kty, o.Crv = "EC", "P-256"
-			o.X, o.Y = base64.RawURLEncoding.EncodeToString(x[:]), base64.RawURLEncoding.EncodeToString(y[:])
+			o.X, o.Y = base64.RawURLEncoding.EncodeToString(point[1:33]), base64.RawURLEncoding.EncodeToString(point[33:])
 		case algRS256:
 			o.Kty = "RSA"
 			o.N = base64URLUint(k.rs.N.Bytes())

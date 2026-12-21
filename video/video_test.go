@@ -695,6 +695,7 @@ func TestCopyRangeChunks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
+	defer res.close()
 	_ = root
 
 	out := &bufSink{}
@@ -720,6 +721,7 @@ func TestCopyRangeOffset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer res.close()
 	out := &bufSink{}
 	sent, err := m.writeBody(out, res, byteRange{3, 6})
 	if err != nil {
@@ -742,6 +744,7 @@ func TestCopyRangeReportsPartialOnDisconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer res.close()
 	out := &bufSink{failAt: 3}
 	sent, err := m.writeBody(out, res, byteRange{0, 4999})
 	if err == nil {

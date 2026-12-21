@@ -70,7 +70,7 @@ func TestUnknownFlagReturnsError(t *testing.T) {
 //
 // The direction that matters is a rule the parser accepts but the help omits:
 // validation is only reachable by typing a rule name, so an undocumented rule is
-// one nobody can use. The reverse â€” a documented rule the parser rejects â€” is
+// one nobody can use. The reverse — a documented rule the parser rejects — is
 // the mistake this whole area started as, help advertising behaviour the code
 // did not have.
 func TestGenerateHelpDocumentsEveryRule(t *testing.T) {

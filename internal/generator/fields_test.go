@@ -58,7 +58,7 @@ func TestParseFieldsNoRulesRejectsRules(t *testing.T) {
 		t.Errorf("error should point at the generator that does validate, got: %v", err)
 	}
 
-	// Without rules it is the ordinary parser, and no tag is inferred either â€”
+	// Without rules it is the ordinary parser, and no tag is inferred either —
 	// inference is generateResource's step, not the parser's.
 	fields, err := parseFieldsNoRules("event", []string{"email:string", "age:int"})
 	if err != nil {

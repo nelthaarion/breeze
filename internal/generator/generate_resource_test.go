@@ -12,8 +12,8 @@ func generateTestResourceFile(t *testing.T) string {
 	return generateTestResourceFileWith(t, []string{"name:string", "age:int"})
 }
 
-// generateTestResourceFileWith runs the same two steps generateResource does â€”
-// parse, then fill in defaults â€” so a test sees what a user would get rather
+// generateTestResourceFileWith runs the same two steps generateResource does —
+// parse, then fill in defaults — so a test sees what a user would get rather
 // than what the raw parser returned.
 func generateTestResourceFileWith(t *testing.T, args []string) string {
 	t.Helper()
@@ -116,7 +116,7 @@ func TestResourceValidateTagsReachTheStruct(t *testing.T) {
 	}
 
 	// required means "non-zero" to binding's validator, so inferring it here
-	// would reject age 0 and active false â€” a generated bug, not a convenience.
+	// would reject age 0 and active false — a generated bug, not a convenience.
 	if strings.Contains(got, "Age int `json:\"age\" validate:") {
 		t.Error("inferred a rule for an int field; age=0 would be rejected")
 	}

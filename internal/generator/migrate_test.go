@@ -13,7 +13,7 @@ import (
 // It has to look at the file, because `add migrator` writes a standalone main
 // package and no block in features_generated.go. The check it replaced asked
 // hasBlock about "migrator", which is false in every project that will ever
-// exist â€” so `generate model` recommended `breeze add migrator` to people who
+// exist — so `generate model` recommended `breeze add migrator` to people who
 // had already run it.
 func TestMigratorPresentTracksTheRunner(t *testing.T) {
 	t.Chdir(t.TempDir())
@@ -25,7 +25,7 @@ func TestMigratorPresentTracksTheRunner(t *testing.T) {
 	if err := os.MkdirAll(migratorPkg, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The directory alone is not a runner â€” `add migrator` creates migrations/
+	// The directory alone is not a runner — `add migrator` creates migrations/
 	// and cmd/migrate/, and a half-finished run must not read as success.
 	if migratorPresent() {
 		t.Error("migratorPresent() is true with only the directory present")
@@ -60,7 +60,7 @@ func TestStandaloneFeaturesHaveNoBlock(t *testing.T) {
 			t.Fatalf("breeze add %s: %v", name, err)
 		}
 		if hasBlock(featuresFileName, featureMarkerPrefix, name) {
-			t.Errorf("standalone feature %q wrote a block to %s â€” it has no dispatcher call, "+
+			t.Errorf("standalone feature %q wrote a block to %s — it has no dispatcher call, "+
 				"so the block would never run", name, featuresFileName)
 		}
 	}

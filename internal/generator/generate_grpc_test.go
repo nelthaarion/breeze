@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// generate_grpc_test.go â€” tests for the gRPC generator.
+// generate_grpc_test.go — tests for the gRPC generator.
 //
 // Tests use the new detection rules:
 //   - Files must end in `_grpc.go`
@@ -55,7 +55,7 @@ type UserResponse struct {
 }
 
 func TestGenerateGRPC_DefaultUnary(t *testing.T) {
-	// No grpc_type comment â†’ defaults to Unary.
+	// No grpc_type comment → defaults to Unary.
 	src := `package handlers
 
 import "context"

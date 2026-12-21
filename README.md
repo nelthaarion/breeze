@@ -243,11 +243,11 @@ Supported field types: `string`, `int`, `int64`, `uint`, `uint64`, `float32`,
 </details>
 
 <details>
-<summary><b>🧩 All 23 <code>breeze add</code> features</b></summary>
+<summary><b>🧩 All 24 <code>breeze add</code> features</b></summary>
 
 `events` `observability` `dashboard` `workflow` `tuning` `migrator` `fleet`
 `recovery` `logging` `security` `cors` `compression` `ratelimit` `i18n` `jwt`
-`oauth2` `etag` `docs` `static` `video` `websocket` `templates` `jsonrpc`
+`oauth2` `etag` `docs` `static` `video` `websocket` `templates` `jsonrpc` `mcp`
 
 Each is idempotent and written as a replaceable block in
 `features_generated.go`; middlewares are emitted in an order that matters —

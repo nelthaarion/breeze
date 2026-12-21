@@ -168,7 +168,23 @@ func TestJWKSStaleIfErrorThenFailClosed(t *testing.T) {
 	if err := verify(); err != nil {
 		t.Fatalf("stale-if-error: %v", err)
 	}
-	waitFor(t, "a failed refresh", func() bool { return src.Stats().Failures >= 1 })
+	// Every lookup below that finds a retry due starts one on its own goroutine, and
+	// that retry reads the clock and the provider when it gets to them, not when it
+	// was started. So each one is waited for before the test moves either: a retry
+	// still in flight when the provider recovers fails against the old answer, takes
+	// its backoff from the new time, and leaves the source waiting for a moment this
+	// clock never reaches.
+	//
+	// The waits look up again on every pass, because a lookup that arrives while a
+	// fetch is finishing starts nothing; the next one does.
+	failures := func(n uint64) func() bool {
+		return func() bool {
+			_ = verify()
+			st := src.Stats()
+			return st.Failures >= n && st.LastError != ""
+		}
+	}
+	waitFor(t, "a failed refresh", failures(1))
 	if st := src.Stats(); st.ConsecutiveFails < 1 || st.LastError == "" || st.Keys == 0 {
 		t.Fatalf("stats after failure: %+v", st)
 	}
@@ -177,16 +193,20 @@ func TestJWKSStaleIfErrorThenFailClosed(t *testing.T) {
 	if err := verify(); err != nil {
 		t.Fatalf("inside StaleIfError: %v", err)
 	}
+	waitFor(t, "the retry inside StaleIfError", failures(2))
 	// Past fresh+StaleIfError: fail closed.
 	clock.Advance(5 * time.Minute)
 	if err := verify(); !errors.Is(err, ErrKeysUnavailable) {
 		t.Fatalf("past StaleIfError: err = %v, want ErrKeysUnavailable", err)
 	}
+	waitFor(t, "the retry past StaleIfError", failures(3))
 	// The provider recovers; after the backoff the next lookup refreshes.
 	srv.setStatus(200)
 	clock.Advance(5 * time.Second)
-	_ = verify()
-	waitFor(t, "recovery refresh", func() bool { return src.Stats().ConsecutiveFails == 0 })
+	waitFor(t, "recovery refresh", func() bool {
+		_ = verify()
+		return src.Stats().ConsecutiveFails == 0
+	})
 	if err := verify(); err != nil {
 		t.Fatalf("after recovery: %v", err)
 	}

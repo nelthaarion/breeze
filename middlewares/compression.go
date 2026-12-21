@@ -435,19 +435,3 @@ func encodeWith(pool *sync.Pool, data []byte) []byte {
 	}
 	return out
 }
-
-// compressBrotli, compressGzip and compressDeflate are the default-level encoders as
-// plain functions, for callers (and tests) that want one coding without a middleware.
-// They return (compressed, coding), or (nil, "") if the encoder failed.
-func compressBrotli(data []byte) ([]byte, string) { return withCoding(defaultEncoders, "br", data) }
-func compressGzip(data []byte) ([]byte, string)   { return withCoding(defaultEncoders, "gzip", data) }
-func compressDeflate(data []byte) ([]byte, string) {
-	return withCoding(defaultEncoders, "deflate", data)
-}
-
-func withCoding(e *encoders, coding string, data []byte) ([]byte, string) {
-	if out := e.compress(coding, data); out != nil {
-		return out, coding
-	}
-	return nil, ""
-}

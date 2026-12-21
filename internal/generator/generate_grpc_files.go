@@ -9,15 +9,15 @@ import (
 	"strings"
 )
 
-// generate_grpc_files.go â€” Phase 4: file generation.
+// generate_grpc_files.go — Phase 4: file generation.
 //
 // Generates files under generated/<ServiceName>/:
 //
-//      <name>.proto          â€” syntactically valid .proto definition
-//      <name>.pb.go          â€” protobuf message types (protoc-compatible)
-//      <name>_grpc.pb.go     â€” gRPC server + client stubs
-//      <name>_server.go      â€” Breeze server adapter (Phase 5)
-//      <name>_client.go      â€” typed client wrapper (Phase 6)
+//      <name>.proto          — syntactically valid .proto definition
+//      <name>.pb.go          — protobuf message types (protoc-compatible)
+//      <name>_grpc.pb.go     — gRPC server + client stubs
+//      <name>_server.go      — Breeze server adapter (Phase 5)
+//      <name>_client.go      — typed client wrapper (Phase 6)
 //
 // All generated Go files carry the standard "Code generated ... DO NOT EDIT"
 // header so protoc users can identify them. .proto files carry a comment
@@ -75,7 +75,7 @@ func generateGRPCFiles(modulePath string, iface *grpcInterface, force bool) erro
 	}
 	fmt.Printf("  wrote %s\n", grpcPath)
 
-	// 4. Generate _server.go (Breeze server adapter â€” Phase 5).
+	// 4. Generate _server.go (Breeze server adapter — Phase 5).
 	// Set tempStructs so the adapter generators can access struct field info.
 	tempStructs = make(map[string]*grpcStruct, len(allStructs))
 	for _, s := range allStructs {
@@ -91,7 +91,7 @@ func generateGRPCFiles(modulePath string, iface *grpcInterface, force bool) erro
 	}
 	fmt.Printf("  wrote %s\n", serverPath)
 
-	// 5. Generate _client.go (typed client wrapper â€” Phase 6).
+	// 5. Generate _client.go (typed client wrapper — Phase 6).
 	clientContent, err := generateClientWrapper(modulePath, iface)
 	if err != nil {
 		return err
@@ -111,7 +111,7 @@ func generateGRPCFiles(modulePath string, iface *grpcInterface, force bool) erro
 func writeGeneratedFile(path, content string, force, gofmt bool) error {
 	if !force {
 		if _, err := os.Stat(path); err == nil {
-			return fmt.Errorf("%s already exists â€” pass --force to overwrite", path)
+			return fmt.Errorf("%s already exists — pass --force to overwrite", path)
 		}
 	}
 
@@ -156,7 +156,7 @@ func generateProto(modulePath string, iface *grpcInterface, structs []*grpcStruc
 	pkgName := protoPackageName(modulePath, iface.Name)
 	fmt.Fprintf(&b, "package %s;\n\n", pkgName)
 
-	// go_package option â€” required for protoc-gen-go.
+	// go_package option — required for protoc-gen-go.
 	goPkg := fmt.Sprintf(`option go_package = "%s/generated/%s;%s";`,
 		modulePath, iface.Name, iface.Name)
 	b.WriteString(goPkg)
@@ -272,7 +272,7 @@ func (jsonCodec) Unmarshal(data []byte, v any) error {
 		fmt.Fprintf(&b, "// %s is the message type for the %s struct.\n", s.Name, s.Name)
 		fmt.Fprintf(&b, "type %s struct {\n", s.Name)
 		for _, f := range structsFields(s) {
-			// Use the original Go type directly â€” avoids int/int64
+			// Use the original Go type directly — avoids int/int64
 			// conversion mismatches between user structs and generated structs.
 			goType := f.GoType
 			fmt.Fprintf(&b, "\t%s %s `protobuf:\"%s,%d,opt,name=%s,json=%s,proto3\" json:\"%s\"`\n",
@@ -468,7 +468,7 @@ import (
 	return b.String(), nil
 }
 
-// â”€â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Helpers ─────────────────────────────────────────────────────────────────
 
 // collectAllStructs returns all structs that need .proto message definitions:
 // direct request/response types + any nested structs they reference.
@@ -501,7 +501,7 @@ func collectAllStructs(iface *grpcInterface) []*grpcStruct {
 		}
 		more, err := scanStructs(toScan)
 		if err != nil {
-			break // missing nested struct â€” Phase 4 will report
+			break // missing nested struct — Phase 4 will report
 		}
 		for _, s := range more {
 			byName[s.Name] = s
@@ -520,7 +520,7 @@ func collectAllStructs(iface *grpcInterface) []*grpcStruct {
 }
 
 // protoPackageName derives the .proto package name from the module path
-// and service name. e.g. "example.com/myapp" + "UserService" â†’ "myapp.grpc.user_service".
+// and service name. e.g. "example.com/myapp" + "UserService" → "myapp.grpc.user_service".
 func protoPackageName(modulePath, serviceName string) string {
 	// Take the last path element of the module.
 	pkg := modulePath
@@ -533,13 +533,13 @@ func protoPackageName(modulePath, serviceName string) string {
 }
 
 // fullServiceName returns the fully-qualified gRPC service name.
-// e.g. "example.com/myapp" + "UserService" â†’ "myapp.grpc.user_service.UserService".
+// e.g. "example.com/myapp" + "UserService" → "myapp.grpc.user_service.UserService".
 func fullServiceName(modulePath, serviceName string) string {
 	return protoPackageName(modulePath, serviceName) + "." + serviceName
 }
 
 // fullMethodName returns the gRPC method path: /<FullServiceName>/<Method>.
-// e.g. "grpcdemo.grpc.echo_service.EchoService" + "Echo" â†’ "/grpcdemo.grpc.echo_service.EchoService/Echo".
+// e.g. "grpcdemo.grpc.echo_service.EchoService" + "Echo" → "/grpcdemo.grpc.echo_service.EchoService/Echo".
 func fullMethodName(serviceName, rpcName string) string {
 	return "/" + serviceName + "/" + rpcName
 }
@@ -558,7 +558,7 @@ func sanitizeProtoIdent(s string) string {
 }
 
 // lowerSnake converts PascalCase to snake_case.
-// e.g. "UserService" â†’ "user_service", "GetUserRequest" â†’ "get_user_request".
+// e.g. "UserService" → "user_service", "GetUserRequest" → "get_user_request".
 func lowerSnake(s string) string {
 	if s == "" {
 		return s
@@ -579,7 +579,7 @@ func lowerSnake(s string) string {
 
 // stripStreamSuffix removes the "Server"/"Client" suffix from a stream
 // interface name to get the underlying message type.
-// e.g. "UserService_GetUserServer" â†’ "UserService_GetUser" (then the
+// e.g. "UserService_GetUserServer" → "UserService_GetUser" (then the
 // generator uses the method's ReqType/RespType for the actual message).
 func stripStreamSuffix(streamType string) string {
 	// For .proto generation, we use the ReqType/RespType, not the stream
@@ -627,7 +627,7 @@ func grpcUnimplementedReturn(m grpcMethod) string {
 	case grpcUnary, grpcClientStream:
 		return `nil, status.Errorf(codes.Unimplemented, "method not implemented")`
 	case grpcServerStream, grpcBidiStream:
-		// These return only error â€” no nil needed.
+		// These return only error — no nil needed.
 		return `status.Errorf(codes.Unimplemented, "method not implemented")`
 	default:
 		return `nil, status.Errorf(codes.Unimplemented, "method not implemented")`

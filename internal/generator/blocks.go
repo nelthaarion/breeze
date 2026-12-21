@@ -11,7 +11,7 @@ package generator
 //	// breeze:feature:dashboard:end
 //
 // Re-running a generator replaces only the text between its own markers, so
-// blocks for other names â€” and any hand-written code outside the markers â€”
+// blocks for other names — and any hand-written code outside the markers —
 // survive untouched. That is what makes `breeze add` idempotent and safe to
 // run against a project that has already been edited.
 
@@ -45,7 +45,7 @@ const (
 
 	// placeReplaceOnly refuses to insert: the block must already exist. Used
 	// for the dispatcher's call list, which the file template always
-	// contains â€” if it is missing, the file has been damaged and silently
+	// contains — if it is missing, the file has been damaged and silently
 	// appending a second copy would be worse than reporting it.
 	placeReplaceOnly
 )
@@ -102,7 +102,7 @@ func upsertBlock(req blockRequest) error {
 
 	content := ensureImports(string(src), req.Imports)
 	// Matched on the unstamped start marker, which is a prefix of the stamped
-	// one â€” so a block written with a checksum is still found, and replacing it
+	// one — so a block written with a checksum is still found, and replacing it
 	// swaps in the new checksum along with the new body.
 	re := blockPattern(start, end)
 
@@ -114,7 +114,7 @@ func upsertBlock(req blockRequest) error {
 		content = re.ReplaceAllLiteralString(content, block)
 
 	case req.Placement == placeReplaceOnly:
-		return fmt.Errorf("%s is missing its %s:%s block â€” delete the file and re-run to regenerate it",
+		return fmt.Errorf("%s is missing its %s:%s block — delete the file and re-run to regenerate it",
 			req.FileName, req.Prefix, req.Name)
 
 	case req.Placement == placeAtEOF:
@@ -164,7 +164,7 @@ const blockStampPrefix = "hash="
 // stampFor renders the marker suffix recording what a block was generated as.
 //
 // The checksum covers the gofmt-canonical body rather than the raw one, so it
-// still matches after the file has been through format.Source â€” both as part of
+// still matches after the file has been through format.Source — both as part of
 // upsertBlock's own write and later, when the user runs gofmt over the project.
 //
 // Twelve hex digits is 48 bits, which is generous for what this detects: not a
@@ -197,7 +197,7 @@ func splitBlock(existing, start, end string) (body, stamp string) {
 // This is what lets `breeze add` honour its own promise that --force is only
 // needed for hand edits. Without it, add cannot tell "this block was generated
 // before `add events` existed, so it wires to the wrong bus" from "the user
-// rewrote this block" â€” both are just "differs from what I would write now" â€”
+// rewrote this block" — both are just "differs from what I would write now" —
 // and so it had to refuse both.
 func blockIsPristine(body, stamp string) bool {
 	return stamp != "" && stamp == stampFor(body)
@@ -208,7 +208,7 @@ func blockIsPristine(body, stamp string) bool {
 //
 // The comparison has to be canonical rather than byte-for-byte. What lands in
 // the file has been through format.Source as part of the whole file, and gofmt
-// puts a blank line between a declaration and a comment that follows it â€” so
+// puts a blank line between a declaration and a comment that follows it — so
 // the stored block ends `}\n\n// breeze:feature:x:end` while a freshly built
 // one ends `}\n// breeze:feature:x:end`. Comparing raw text made every block
 // look modified the moment it was written, which turned every second
@@ -223,7 +223,7 @@ func sameBlockBody(stored, body string) bool {
 // The leading trim is what makes it independent of indentation. format.Source
 // indents its output to match the first line of code it is handed, so a body
 // arriving with a base indent would canonicalise differently from the same body
-// at column 0 â€” and Go's parser ignores indentation entirely, so trimming first
+// at column 0 — and Go's parser ignores indentation entirely, so trimming first
 // costs nothing and gofmt re-indents the rest from the syntax tree regardless.
 //
 // A body that does not parse falls back to its trimmed self: reporting that is
@@ -241,7 +241,7 @@ func canonicalGoSource(src string) string {
 //
 // `breeze add` compares this against what it is about to write: identical means
 // a re-run with the same flags, which should be a silent no-op, while different
-// means either new flags or a hand edit inside the markers â€” and the second of
+// means either new flags or a hand edit inside the markers — and the second of
 // those is worth refusing to clobber without --force.
 func readBlock(fileName, prefix, name string) (string, bool) {
 	src, err := os.ReadFile(fileName)

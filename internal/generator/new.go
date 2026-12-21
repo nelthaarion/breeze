@@ -22,9 +22,9 @@ var apiTemplateFS embed.FS
 var viewsTemplateFS embed.FS
 
 // fallbackGoDirective is used when the toolchain version cannot be parsed out
-// of runtime.Version(). It matches the go directive in breeze's own go.mod â€”
+// of runtime.Version(). It matches the go directive in breeze's own go.mod —
 // a scaffold that imports breeze cannot ask for less.
-const fallbackGoDirective = "1.27.3"
+const fallbackGoDirective = "1.27.4"
 
 // breezeModulePath is the framework's import path, needed both as a go.mod
 // require and as the anchor ensureImports keys off.
@@ -75,7 +75,7 @@ func runNew(args []string) error {
 	case "views":
 		templateFS, templateRoot = viewsTemplateFS, "templates/views"
 	default:
-		return fmt.Errorf("unknown template %q â€” must be one of: api, views", *tmplName)
+		return fmt.Errorf("unknown template %q — must be one of: api, views", *tmplName)
 	}
 
 	if _, err := os.Stat(name); err == nil {
@@ -174,11 +174,11 @@ func validateProjectName(name string) error {
 	case name == "." || name == "..":
 		return fmt.Errorf("invalid project name %q", name)
 	case strings.HasPrefix(name, "-"):
-		return fmt.Errorf("invalid project name %q â€” a leading dash is parsed as a flag", name)
+		return fmt.Errorf("invalid project name %q — a leading dash is parsed as a flag", name)
 	case illegalNameChars.MatchString(name):
-		return fmt.Errorf("invalid project name %q â€” avoid path separators and the characters < > : \" | ? *", name)
+		return fmt.Errorf("invalid project name %q — avoid path separators and the characters < > : \" | ? *", name)
 	case strings.HasSuffix(name, ".") || strings.HasSuffix(name, " "):
-		return fmt.Errorf("invalid project name %q â€” a trailing dot or space is not a usable directory name on Windows", name)
+		return fmt.Errorf("invalid project name %q — a trailing dot or space is not a usable directory name on Windows", name)
 	}
 	return nil
 }
@@ -186,7 +186,7 @@ func validateProjectName(name string) error {
 // validateModulePath applies the parts of the module-path rules that catch
 // real mistakes: no whitespace, no backslashes, no scheme, no leading or
 // trailing slash. It is deliberately not a full implementation of
-// golang.org/x/mod/module.CheckPath â€” that would mean taking on the
+// golang.org/x/mod/module.CheckPath — that would mean taking on the
 // dependency to reject inputs `go mod tidy` will reject a moment later
 // anyway.
 func validateModulePath(path string) error {
@@ -194,11 +194,11 @@ func validateModulePath(path string) error {
 	case path == "":
 		return fmt.Errorf("module path cannot be empty")
 	case strings.ContainsAny(path, " \t\\"):
-		return fmt.Errorf("invalid module path %q â€” no spaces or backslashes", path)
+		return fmt.Errorf("invalid module path %q — no spaces or backslashes", path)
 	case strings.Contains(path, "://"):
-		return fmt.Errorf("invalid module path %q â€” drop the scheme (use example.com/user/app)", path)
+		return fmt.Errorf("invalid module path %q — drop the scheme (use example.com/user/app)", path)
 	case strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/"):
-		return fmt.Errorf("invalid module path %q â€” no leading or trailing slash", path)
+		return fmt.Errorf("invalid module path %q — no leading or trailing slash", path)
 	}
 	return nil
 }
@@ -233,7 +233,7 @@ func populateProject(templateFS embed.FS, templateRoot, name, modulePath string,
 //
 // Both values used to be wrong. The go directive was hardcoded to 1.24.3
 // while breeze itself requires newer, and there was no require for breeze at
-// all â€” so the scaffold only compiled if `go mod tidy` could reach the
+// all — so the scaffold only compiled if `go mod tidy` could reach the
 // network, and silently produced a project pinned to whatever version the
 // proxy happened to serve rather than the one this CLI was built against.
 func goModContent(modulePath string) string {
@@ -251,8 +251,8 @@ func goModContent(modulePath string) string {
 	return b.String()
 }
 
-// goDirectiveRe pulls "1.27.3" out of a runtime version string like
-// "go1.27.3". Release candidates ("go1.28rc1") and devel builds
+// goDirectiveRe pulls "1.27.4" out of a runtime version string like
+// "go1.27.4". Release candidates ("go1.28rc1") and devel builds
 // ("devel +abc123") intentionally fail to match and fall back.
 var goDirectiveRe = regexp.MustCompile(`^go(\d+\.\d+(?:\.\d+)?)$`)
 

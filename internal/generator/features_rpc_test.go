@@ -36,7 +36,7 @@ func buildRPC(t *testing.T, cfg JSONRPCConfig) featureOutput {
 //
 // Server.Run blocks. The dispatcher calls every setup function in sequence and
 // then main calls app.Run, so a direct call here means the HTTP listener is
-// never reached â€” and the project compiles, starts, and answers JSON-RPC, so
+// never reached — and the project compiles, starts, and answers JSON-RPC, so
 // nothing about it looks broken until someone tries the HTTP port.
 func TestGeneratedRunIsInAGoroutine(t *testing.T) {
 	body := buildRPC(t, JSONRPCConfig{}).Body
@@ -55,7 +55,7 @@ func TestGeneratedRunIsInAGoroutine(t *testing.T) {
 	}
 }
 
-// TestGeneratedRunErrorIsReported â€” a listener that failed to bind must say so.
+// TestGeneratedRunErrorIsReported — a listener that failed to bind must say so.
 func TestGeneratedRunErrorIsReported(t *testing.T) {
 	body := buildRPC(t, JSONRPCConfig{}).Body
 	if !strings.Contains(body, "if err := RPCServer.Run(") {
@@ -63,7 +63,7 @@ func TestGeneratedRunErrorIsReported(t *testing.T) {
 	}
 }
 
-// TestPoolOnlyWhenBlockingMethodsExist â€” the pool is what makes blocking
+// TestPoolOnlyWhenBlockingMethodsExist — the pool is what makes blocking
 // methods safe, and carrying one for a project with none is dead weight.
 func TestPoolOnlyWhenBlockingMethodsExist(t *testing.T) {
 	plain := buildRPC(t, JSONRPCConfig{Methods: []string{"sum"}})
@@ -71,7 +71,7 @@ func TestPoolOnlyWhenBlockingMethodsExist(t *testing.T) {
 		t.Error("a pool was created for a project with no blocking methods")
 	}
 	if containsString(plain.Imports, runtimeImport) {
-		t.Error("runtime was imported but not used â€” that does not compile")
+		t.Error("runtime was imported but not used — that does not compile")
 	}
 
 	withBlocking := buildRPC(t, JSONRPCConfig{
@@ -104,7 +104,7 @@ func TestPoolIsTheEventLoopConstructor(t *testing.T) {
 	}
 }
 
-// TestBlockingMethodsUseRegisterBlocking â€” the whole point of declaring them.
+// TestBlockingMethodsUseRegisterBlocking — the whole point of declaring them.
 func TestBlockingMethodsUseRegisterBlocking(t *testing.T) {
 	body := buildRPC(t, JSONRPCConfig{
 		Methods:         []string{"sum", "db.query"},
@@ -168,7 +168,7 @@ func TestRegistrationAndScaffoldAgreeOnNames(t *testing.T) {
 // TestGeneratedSourceIsValidGo parses both outputs.
 //
 // format.Source is what every generator in this package routes through, so a
-// syntax error would be caught at generation time â€” but only for the block. The
+// syntax error would be caught at generation time — but only for the block. The
 // scaffold file is written directly, and an unparseable one would surface as a
 // compile error in the user's project.
 func TestGeneratedSourceIsValidGo(t *testing.T) {
@@ -201,7 +201,7 @@ func TestSetupFunctionNameMatchesTheDispatcher(t *testing.T) {
 	}
 }
 
-// TestMaxMessageBytesOnlyWhenSet â€” zero means "keep the package default", and
+// TestMaxMessageBytesOnlyWhenSet — zero means "keep the package default", and
 // emitting SetMaxMessageBytes(0) would say something the user did not ask for.
 func TestMaxMessageBytesOnlyWhenSet(t *testing.T) {
 	if body := buildRPC(t, JSONRPCConfig{}).Body; strings.Contains(body, "SetMaxMessageBytes") {
@@ -213,7 +213,7 @@ func TestMaxMessageBytesOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// TestNoMethodsStillProducesAWorkingBlock â€” `add jsonrpc` with no methods is a
+// TestNoMethodsStillProducesAWorkingBlock — `add jsonrpc` with no methods is a
 // reasonable thing to do, and must not emit an empty file or a dangling import.
 func TestNoMethodsStillProducesAWorkingBlock(t *testing.T) {
 	out := buildRPC(t, JSONRPCConfig{})
@@ -231,7 +231,7 @@ func TestNoMethodsStillProducesAWorkingBlock(t *testing.T) {
 	}
 }
 
-// â”€â”€â”€ Validation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Validation ──────────────────────────────────────────────────────────────
 
 func TestRPCFeatureValidationRejects(t *testing.T) {
 	cases := map[string]JSONRPCConfig{

@@ -4,7 +4,7 @@ package generator
 // project.
 //
 // The division of labour against `generate` is that generate writes code you
-// are expected to edit â€” a handler, a workflow definition, an event struct â€”
+// are expected to edit — a handler, a workflow definition, an event struct —
 // while add wires up something the framework already implements. That is why
 // add's output lives in one generated file under markers and generate's does
 // not.
@@ -47,7 +47,7 @@ func runAdd(args []string) error {
 
 	flagArgs, positional := splitFlagsAndPositional(fs, args[1:])
 	if len(positional) > 0 {
-		return fmt.Errorf("`breeze add %s` takes no positional arguments, got %q â€” did you mean --%s?",
+		return fmt.Errorf("`breeze add %s` takes no positional arguments, got %q — did you mean --%s?",
 			name, positional[0], positional[0])
 	}
 	if err := parseFlags(fs, flagArgs); err != nil {
@@ -113,10 +113,10 @@ const (
 // should be as harmless as running it once. A block that differs splits two
 // ways, and telling them apart is the whole reason blocks carry a checksum:
 //
-//   - Still pristine â€” the flags changed, or a sibling feature appeared and this
+//   - Still pristine — the flags changed, or a sibling feature appeared and this
 //     feature now composes with it. Replacing is exactly what the user asked
 //     for, so it happens without ceremony.
-//   - Edited since it was generated â€” refuse without --force. Discarding
+//   - Edited since it was generated — refuse without --force. Discarding
 //     someone's edit is the one outcome worth a confirmation step.
 //
 // Before the checksum both cases looked identical, so every legitimate change
@@ -168,7 +168,7 @@ func writeFeatureFiles(out featureOutput, force bool) (written, skipped []string
 		}
 	}
 
-	// Sorted so the output is stable across runs â€” map iteration order is not.
+	// Sorted so the output is stable across runs — map iteration order is not.
 	paths := make([]string, 0, len(out.Files))
 	for path := range out.Files {
 		paths = append(paths, path)
@@ -209,7 +209,7 @@ func report(f *feature, out featureOutput, result blockResult, written, skipped 
 		fmt.Printf("  wrote %s\n", path)
 	}
 	for _, path := range skipped {
-		fmt.Printf("  kept  %s (already exists â€” use --force to overwrite)\n", path)
+		fmt.Printf("  kept  %s (already exists — use --force to overwrite)\n", path)
 	}
 
 	for _, note := range out.Notes {
@@ -228,7 +228,7 @@ func report(f *feature, out featureOutput, result blockResult, written, skipped 
 // Composition is one-directional: `add dashboard` consults whether an events
 // block exists and bridges the bus onto the live Events page if it does. Add
 // them the other way round and the dashboard block was generated before the bus
-// existed, so the bridge is absent â€” the project compiles, the dashboard serves,
+// existed, so the bridge is absent — the project compiles, the dashboard serves,
 // and its Events page is permanently empty with nothing anywhere reporting why.
 //
 // The feature being added already warns about the ordering it can see ("no
@@ -265,7 +265,7 @@ func warnStaleDependents(added *feature, result blockResult) {
 	for _, name := range stale {
 		fmt.Printf("      breeze add %s\n", name)
 	}
-	fmt.Printf("    Re-run those to pick it up â€” the blocks are untouched, so no --force is needed.\n")
+	fmt.Printf("    Re-run those to pick it up — the blocks are untouched, so no --force is needed.\n")
 }
 
 // warnIfDispatcherUncalled checks that something actually calls the generated
@@ -273,7 +273,7 @@ func warnStaleDependents(added *feature, result blockResult) {
 //
 // Projects from `breeze new` already do, because the scaffold's main.go carries
 // the call. A project that predates this command, or one assembled by hand,
-// will not â€” and without it every add is silently inert: the code compiles,
+// will not — and without it every add is silently inert: the code compiles,
 // the setup functions exist, and none of them ever run. That failure gives no
 // signal at all at runtime, so it is worth checking for.
 func warnIfDispatcherUncalled() {
@@ -311,7 +311,7 @@ func warnIfDispatcherUncalled() {
 // registry does not use. `tuning` is the case that motivated it: the framework
 // file is `workerpool.go`, so `breeze add workerpool` is the obvious command,
 // but the feature is called `tuning` because it also covers zero-copy headers
-// â€” and no edit distance connects those two words.
+// — and no edit distance connects those two words.
 //
 // Aliases only ever point at a real feature, and the resolution is announced,
 // so the canonical name is what the user learns for next time.
@@ -368,7 +368,7 @@ func canonicalFeatureName(name string) string {
 }
 
 // resolveFeatureName maps an alias to its canonical feature, leaving anything
-// else â€” real names and genuine mistakes alike â€” untouched for the caller to
+// else — real names and genuine mistakes alike — untouched for the caller to
 // report.
 //
 // Deliberately not silent: an alias that quietly worked would leave the user
@@ -389,8 +389,8 @@ type featureCandidate struct {
 	canonical string
 }
 
-// suggestionCandidates is every name worth matching a mistake against â€”
-// canonical features plus their aliases â€” sorted so a tie between two
+// suggestionCandidates is every name worth matching a mistake against —
+// canonical features plus their aliases — sorted so a tie between two
 // equally-distant candidates resolves the same way on every run rather than
 // following Go's randomised map order.
 func suggestionCandidates() []featureCandidate {
@@ -419,7 +419,7 @@ func suggestFeature(name string) string {
 	if best == "" || bestDist > 2 {
 		return ""
 	}
-	return fmt.Sprintf(" â€” did you mean %q?", best)
+	return fmt.Sprintf(" — did you mean %q?", best)
 }
 
 // editDistance is Levenshtein distance over two rows.

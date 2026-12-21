@@ -65,12 +65,27 @@ func TestUnknownFlagReturnsError(t *testing.T) {
 	}
 }
 
+func TestGenerateHelpQuotesOneofField(t *testing.T) {
+	var buf bytes.Buffer
+	printGenerateHelp(&buf)
+
+	// Check the command a user would copy, not only the list of supported rules.
+	line := regexp.MustCompile(`(?m)^ +breeze generate resource .*oneof=.*$`).FindString(buf.String())
+	field := regexp.MustCompile(`"([^"]+oneof=[^"]+ [^"]+)"`).FindStringSubmatch(line)
+	if field == nil {
+		t.Fatalf("expected one quoted field containing all choices in %q", line)
+	}
+	if _, err := parseFields([]string{field[1]}); err != nil {
+		t.Fatalf("example field %q: %v", field[1], err)
+	}
+}
+
 // TestGenerateHelpDocumentsEveryRule keeps the help and the parser in step in
 // both directions.
 //
 // The direction that matters is a rule the parser accepts but the help omits:
 // validation is only reachable by typing a rule name, so an undocumented rule is
-// one nobody can use. The reverse â€” a documented rule the parser rejects â€” is
+// one nobody can use. The reverse — a documented rule the parser rejects — is
 // the mistake this whole area started as, help advertising behaviour the code
 // did not have.
 func TestGenerateHelpDocumentsEveryRule(t *testing.T) {

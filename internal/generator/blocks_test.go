@@ -50,7 +50,7 @@ func writeTestBlock(t *testing.T, body string) string {
 // TestStampedBlockRoundTrips is the regression test for the whole failure.
 //
 // A block is written, read back, and compared against the same body it was
-// generated from. Both answers must be "unchanged" and "pristine" â€” before the
+// generated from. Both answers must be "unchanged" and "pristine" — before the
 // canonical comparison the first was false, and every second `breeze add`
 // therefore errored demanding --force.
 func TestStampedBlockRoundTrips(t *testing.T) {
@@ -80,8 +80,8 @@ func TestStampedBlockRoundTrips(t *testing.T) {
 // user running gofmt, or their editor doing it on save. Neither has touched the
 // block's meaning, so add must still treat it as untouched.
 //
-// The mangling below is deliberately worse than anything gofmt produces â€” a
-// top-level func pushed off column 0 â€” because the point is that the checksum
+// The mangling below is deliberately worse than anything gofmt produces — a
+// top-level func pushed off column 0 — because the point is that the checksum
 // tracks meaning rather than layout. It is then run through format.Source, which
 // is what gofmt would do to it.
 func TestStampSurvivesGofmt(t *testing.T) {
@@ -188,7 +188,7 @@ func TestUnstampedBlockIsNotPristine(t *testing.T) {
 	if blockIsPristine(stored, stamp) {
 		t.Error("a block with no checksum reports as pristine")
 	}
-	// The body must still be readable and comparable â€” that path is shared with
+	// The body must still be readable and comparable — that path is shared with
 	// the stamped case.
 	if !sameBlockBody(stored, testBlockBody) {
 		t.Errorf("unstamped block does not compare equal to its source:\n%q", stored)
@@ -197,7 +197,7 @@ func TestUnstampedBlockIsNotPristine(t *testing.T) {
 
 // TestStampedBlockIsReplacedNotDuplicated checks the pattern still matches a
 // start marker carrying a checksum. It is matched on the unstamped prefix, so a
-// regression here would append a second block rather than replace the first â€”
+// regression here would append a second block rather than replace the first —
 // two copies of every declaration, and a project that stops compiling.
 func TestStampedBlockIsReplacedNotDuplicated(t *testing.T) {
 	writeTestBlock(t, testBlockBody)

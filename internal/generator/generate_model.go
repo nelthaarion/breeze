@@ -135,7 +135,7 @@ func generateModel(modulePath, name string, args []string) error {
 
 	// ── the migration ──────────────────────────────────────────────────────────
 	if !*skipMigration {
-		// nextMigrationVersion reads the directory, so it has to exist first â€”
+		// nextMigrationVersion reads the directory, so it has to exist first —
 		// on a fresh project it does not.
 		if err := os.MkdirAll(*migrationsDir, 0o755); err != nil {
 			return fmt.Errorf("creating %s: %w", *migrationsDir, err)
@@ -178,11 +178,11 @@ func generateModel(modulePath, name string, args []string) error {
 		}
 
 		notes = append(notes,
-			"Review the id column â€” the portable type is a placeholder, not your engine's.",
+			"Review the id column — the portable type is a placeholder, not your engine's.",
 			"Apply it:     breeze migrate up",
 		)
 		if !migratorPresent() {
-			notes = append(notes, "Run `breeze add migrator --driver=postgres` â€” migrate needs a runner with your SQL driver.")
+			notes = append(notes, "Run `breeze add migrator --driver=postgres` — migrate needs a runner with your SQL driver.")
 		}
 	}
 

@@ -4,7 +4,7 @@ package generator
 //
 // migrate does not open the database itself. It cannot: database/sql resolves a
 // driver by name from the drivers registered in the running binary, and this
-// binary registers none â€” breeze depends on no SQL driver, so that every
+// binary registers none — breeze depends on no SQL driver, so that every
 // project does not inherit Postgres, MySQL and SQLite whether it uses them or
 // not. The previous version of this file called sql.Open anyway and failed with
 // `sql: unknown driver "postgres"` on every invocation.
@@ -44,14 +44,14 @@ func runMigrate(args []string) error {
 	}
 
 	if !migrateSubcommands[sub] {
-		return fmt.Errorf("unknown migrate subcommand %q â€” must be up, down, or status", sub)
+		return fmt.Errorf("unknown migrate subcommand %q — must be up, down, or status", sub)
 	}
 
 	// `down 2` is validated here as well as in the runner so a typo costs a
 	// message rather than a compile-and-run round trip.
 	if sub == "down" && len(args) > 1 && !strings.HasPrefix(args[1], "-") {
 		if n, err := strconv.Atoi(args[1]); err != nil || n < 1 {
-			return fmt.Errorf("invalid step count %q â€” expected a positive integer, as in `breeze migrate down 2`", args[1])
+			return fmt.Errorf("invalid step count %q — expected a positive integer, as in `breeze migrate down 2`", args[1])
 		}
 	}
 
@@ -64,7 +64,7 @@ func runMigrate(args []string) error {
 // migratorPresent reports whether the project has a generated migration runner.
 //
 // The runner is a standalone main package, not a block in
-// features_generated.go â€” so this file is the only record that `add migrator`
+// features_generated.go — so this file is the only record that `add migrator`
 // has been run. Asking hasBlock about "migrator" is always false and always
 // will be, which is how `generate model` came to recommend `add migrator` to
 // people who already had one.
@@ -79,7 +79,7 @@ func migratorPresent() bool {
 func requireMigrator() error {
 	if _, err := os.Stat("go.mod"); err != nil {
 		if os.IsNotExist(err) {
-			return errors.New("no go.mod in the current directory â€” run this from the root of a Breeze project")
+			return errors.New("no go.mod in the current directory — run this from the root of a Breeze project")
 		}
 		return err
 	}
@@ -91,7 +91,7 @@ func requireMigrator() error {
 	return fmt.Errorf(`no migration runner in this project (%s/main.go is missing)
 
 The breeze binary has no SQL driver compiled into it, so it cannot connect to
-your database â€” database/sql only knows the drivers registered in the process
+your database — database/sql only knows the drivers registered in the process
 that calls sql.Open. Generate a runner that does:
 
   breeze add migrator --driver=postgres     # or pgx, mysql, sqlite, sqlite3
@@ -214,7 +214,7 @@ func nextMigrationVersion(dir string) (int, error) {
 //
 // Runs of capitals are kept together, so "RequestID" becomes "request_id" and
 // "HTTPServer" becomes "http_server". Treating every capital as a word boundary
-// produced "request_i_d" â€” which reached further than it looks, because this
+// produced "request_i_d" — which reached further than it looks, because this
 // function names generated files, migration files, default table names, and the
 // db column for every field of a generated model.
 func toSlug(name string) string {
@@ -255,7 +255,7 @@ Flags are forwarded to the project's runner:
 
 This command runs ./%s, which `+"`breeze add migrator`"+` generates. The
 breeze binary has no SQL driver compiled in, so it cannot open your database
-itself â€” the generated runner is where the driver gets chosen, and it lands in
+itself — the generated runner is where the driver gets chosen, and it lands in
 your go.mod rather than the framework's.
 
 Setup:

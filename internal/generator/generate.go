@@ -1,6 +1,6 @@
 package generator
 
-// `breeze generate` â€” scaffold code you are then expected to edit.
+// `breeze generate` — scaffold code you are then expected to edit.
 //
 // The dispatch is table-driven rather than a switch so that the unknown-kind
 // error can enumerate what actually exists (it used to hardcode "handler,
@@ -26,7 +26,7 @@ type generator struct {
 	Args    string // argument summary for help, e.g. "<Name> [field:type ...]"
 	Summary string
 	// NeedsName requires a leading positional that is an exported Go
-	// identifier â€” true for everything that names a type or a handler group.
+	// identifier — true for everything that names a type or a handler group.
 	NeedsName bool
 	Run       func(modulePath, name string, args []string) error
 }
@@ -117,7 +117,7 @@ func runGenerate(args []string) error {
 
 	g, ok := generators[kind]
 	if !ok {
-		return fmt.Errorf("unknown generator %q â€” must be one of: %s",
+		return fmt.Errorf("unknown generator %q — must be one of: %s",
 			kind, strings.Join(generatorNames(), ", "))
 	}
 
@@ -139,7 +139,7 @@ func runGenerate(args []string) error {
 		}
 		name = rest[idx]
 		if !token.IsIdentifier(name) || !strings.HasPrefix(name, strings.ToUpper(name[:1])) {
-			return fmt.Errorf("invalid name %q â€” must be an exported Go identifier (e.g. User)", name)
+			return fmt.Errorf("invalid name %q — must be an exported Go identifier (e.g. User)", name)
 		}
 		rest = append(append([]string{}, rest[:idx]...), rest[idx+1:]...)
 	}
@@ -168,12 +168,14 @@ Validation (resource only):
   storing whatever arrived:
 
     name:string:required,min=2,max=40
-    role:string:required,oneof=admin editor viewer
+    "role:string:required,oneof=admin editor viewer"
+
+  Quote fields containing spaces so the shell passes each as one argument.
 
   Rules:      required, email, min=N, max=N, oneof=a b c
   Inferred:   a string field given no rules gets "required", and one named
               like an email gets "required,email". Numbers and bools get
-              nothing â€” "required" means non-zero to the validator, so it
+              nothing — "required" means non-zero to the validator, so it
               would reject age=0 and active=false.
   --no-validate turns inference off. Explicit rules always win over it.
 
@@ -196,7 +198,7 @@ Output overrides (every kind that writes a Go file):
 
 Examples:
   breeze generate resource User name:string email:string age:int
-  breeze generate resource User name:string:required,min=2 role:string:oneof=admin viewer
+  breeze generate resource User name:string:required,min=2 "role:string:oneof=admin viewer"
   breeze generate handler Session --methods=list,create --path=/auth/sessions
   breeze generate model Order total:float64 placed_at:time.Time
   breeze generate model User name:string --filename user_model.go --package models
@@ -237,7 +239,7 @@ func actionsFor(name, plural string, requested []string) ([]action, error) {
 	for _, r := range requested {
 		r = strings.ToLower(strings.TrimSpace(r))
 		if !valid[r] {
-			return nil, fmt.Errorf("unknown method %q â€” must be one of: %s", r, strings.Join(allActions, ", "))
+			return nil, fmt.Errorf("unknown method %q — must be one of: %s", r, strings.Join(allActions, ", "))
 		}
 		switch r {
 		case "list":
@@ -292,7 +294,7 @@ func splitFlagsAndPositional(fs *flag.FlagSet, args []string) (flagArgs, positio
 
 // parseFlags parses args with fs, returning errors to the caller instead of
 // exiting (flag.ExitOnError would bypass main's error handling). The
-// FlagSet's own output is discarded â€” main prints the returned error â€” except
+// FlagSet's own output is discarded — main prints the returned error — except
 // for -h/--help, where the flag defaults are printed.
 func parseFlags(fs *flag.FlagSet, args []string) error {
 	fs.SetOutput(io.Discard)

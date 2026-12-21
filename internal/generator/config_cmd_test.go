@@ -3,7 +3,7 @@ package generator
 // Tests for the --config plumbing.
 //
 // config_test.go covers the schema: parsing, precedence, validation. This file
-// covers the part that was missing until now â€” that a configuration file
+// covers the part that was missing until now — that a configuration file
 // actually reaches the generators and changes what lands on disk. The
 // distinction matters because every test in the other file would still pass if
 // nothing in the CLI ever called Load.
@@ -70,7 +70,7 @@ func TestExtractConfigFlag(t *testing.T) {
 	}
 }
 
-// TestExtractConfigFlagRejectsMissingValue â€” a bare --config is a mistake, and
+// TestExtractConfigFlagRejectsMissingValue — a bare --config is a mistake, and
 // silently ignoring it would generate a project from defaults while the user
 // believes their file was read.
 func TestExtractConfigFlagRejectsMissingValue(t *testing.T) {
@@ -85,7 +85,7 @@ func TestExtractConfigFlagRejectsMissingValue(t *testing.T) {
 	}
 }
 
-// TestMissingExplicitConfigIsAnError â€” naming a file that is not there must
+// TestMissingExplicitConfigIsAnError — naming a file that is not there must
 // fail rather than fall back to defaults.
 func TestMissingExplicitConfigIsAnError(t *testing.T) {
 	t.Chdir(t.TempDir())
@@ -94,7 +94,7 @@ func TestMissingExplicitConfigIsAnError(t *testing.T) {
 	}
 }
 
-// TestDefaultConfigFileIsPickedUp â€” a breeze.yaml in the working directory is
+// TestDefaultConfigFileIsPickedUp — a breeze.yaml in the working directory is
 // read without being named, which is what makes it worth committing.
 func TestDefaultConfigFileIsPickedUp(t *testing.T) {
 	t.Chdir(t.TempDir())
@@ -143,7 +143,7 @@ func TestConfigFeatureNamesOrdersByPriority(t *testing.T) {
 	}
 }
 
-// TestConfigFeatureNamesResolvesAliases â€” a hyphenated name in YAML has to
+// TestConfigFeatureNamesResolvesAliases — a hyphenated name in YAML has to
 // reach the same feature `breeze add` would.
 func TestConfigFeatureNamesResolvesAliases(t *testing.T) {
 	cfg := Defaults()
@@ -165,7 +165,7 @@ func TestConfigFeatureNamesResolvesAliases(t *testing.T) {
 // Defaults() sets docs.enabled, which predates this plumbing. Now that a
 // configuration actually reaches the generators, that default means any project
 // generated with a config file present gets an OpenAPI endpoint and a Scalar UI
-// â€” including one whose file says nothing but `module:`. That may well be
+// — including one whose file says nothing but `module:`. That may well be
 // wanted, but it is a real behavioural consequence and it should fail loudly
 // here if someone flips the default rather than surprising a user.
 func TestDocsIsEnabledByDefault(t *testing.T) {
@@ -186,7 +186,7 @@ func containsFeature(names []string, want string) bool {
 	return false
 }
 
-// TestTypedSectionsEnableTheirFeature â€” a section with enabled: true should not
+// TestTypedSectionsEnableTheirFeature — a section with enabled: true should not
 // also have to be named in the middleware list.
 func TestTypedSectionsEnableTheirFeature(t *testing.T) {
 	cfg := Defaults()
@@ -214,7 +214,7 @@ func TestTypedSectionsEnableTheirFeature(t *testing.T) {
 //
 // configFlagsFor writes flag arguments as strings, so a name that does not
 // match the feature's own FlagSet is invisible to the compiler. Three were
-// wrong when this was first written â€” --path for docs, which takes --ui-path;
+// wrong when this was first written — --path for docs, which takes --ui-path;
 // --rooms for websocket, which has no such flag; and --max-message-bytes on a
 // feature that spells it differently. Each would have failed only when a user
 // put that key in a file.
@@ -245,7 +245,7 @@ func TestConfigFlagsForAreAcceptedByTheirFeature(t *testing.T) {
 			f := features[name]
 			args := configFlagsFor(name, cfg)
 
-			// An empty list is legitimate â€” most features have no config
+			// An empty list is legitimate — most features have no config
 			// representation and take their defaults.
 			if len(args) == 0 {
 				return
@@ -291,7 +291,7 @@ func TestConfigFlagsForFleetTransportsAllParse(t *testing.T) {
 	}
 }
 
-// TestUnsupportedConfigKeysAreReported â€” a key that parses, validates, and then
+// TestUnsupportedConfigKeysAreReported — a key that parses, validates, and then
 // changes nothing is the worst configuration bug there is, because nothing
 // disagrees with the user out loud.
 func TestUnsupportedConfigKeysAreReported(t *testing.T) {
@@ -374,7 +374,7 @@ fleet:
 	}
 }
 
-// TestNewWithFlagOverridingConfig â€” the documented precedence, through the
+// TestNewWithFlagOverridingConfig — the documented precedence, through the
 // command rather than through Load alone.
 func TestNewWithFlagOverridingConfig(t *testing.T) {
 	t.Chdir(t.TempDir())
@@ -395,7 +395,7 @@ func TestNewWithFlagOverridingConfig(t *testing.T) {
 	}
 }
 
-// TestNewRejectsInvalidConfig â€” validation has to run before anything is
+// TestNewRejectsInvalidConfig — validation has to run before anything is
 // written, so a bad file does not leave half a project behind.
 func TestNewRejectsInvalidConfig(t *testing.T) {
 	t.Chdir(t.TempDir())
@@ -413,7 +413,7 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
-// TestApplyConfigFeaturesIsIdempotent â€” applying the same file twice must
+// TestApplyConfigFeaturesIsIdempotent — applying the same file twice must
 // settle, since a config file is the declared state of the project and re-
 // applying it is the normal way to use one.
 func TestApplyConfigFeaturesIsIdempotent(t *testing.T) {

@@ -2,8 +2,8 @@ package generator
 
 // The canonical generator configuration schema.
 //
-// This is the one place a generatable setting is declared. Both input paths â€”
-// `--config project.yaml` and `--section.field=value` CLI flags â€” resolve into
+// This is the one place a generatable setting is declared. Both input paths —
+// `--config project.yaml` and `--section.field=value` CLI flags — resolve into
 // the same ProjectConfig value, and neither maintains its own list of fields.
 //
 // The mechanism that makes that true, rather than merely intended, is that the
@@ -26,7 +26,7 @@ package generator
 // layered configuration.
 //
 // Reflection is used here, over the config struct, at generation time. That is
-// unrelated to â€” and does not weaken â€” the rule that generated model accessors
+// unrelated to — and does not weaken — the rule that generated model accessors
 // must not use runtime reflection: nothing in this file ends up in a generated
 // project.
 
@@ -197,8 +197,8 @@ type ModelConfig struct {
 
 // FieldConfig is one field of a model.
 //
-// Type is a Go type expression as written in source â€” "string", "[]OrderItem",
-// "map[string]*Address" â€” and is parsed and resolved at generation time so an
+// Type is a Go type expression as written in source — "string", "[]OrderItem",
+// "map[string]*Address" — and is parsed and resolved at generation time so an
 // unresolvable reference fails loudly instead of emitting a project that does
 // not compile.
 type FieldConfig struct {
@@ -234,7 +234,7 @@ var (
 	// fleet/transport and so can be generated.
 	//
 	// gnet and grpc do not. The package named gnettransport exists, but every
-	// method delegates to httptransport â€” so generating it would produce a
+	// method delegates to httptransport — so generating it would produce a
 	// project that builds, runs, and silently exports over HTTP under a name
 	// that says otherwise. Refusing is the honest outcome until it is real.
 	fleetImplementedTransports = []string{"http", "ws", "events"}
@@ -372,7 +372,7 @@ func isBoolPath(cfg *ProjectConfig, path string) bool {
 // resolvePath walks a dotted path to the addressable field it names.
 //
 // Two shapes are walked. A struct is matched on its yaml tags. A slice of
-// named elements is matched on the element's own Name (or Resource) value â€”
+// named elements is matched on the element's own Name (or Resource) value —
 // which is what makes --middleware.rate-limit.rps address the rate-limit entry
 // specifically. An element named in a flag but absent from the slice is
 // appended, so a middleware can be configured entirely from the command line

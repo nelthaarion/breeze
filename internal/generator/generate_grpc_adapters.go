@@ -19,7 +19,7 @@ func findStruct(name string) (*grpcStruct, bool) {
 	return s, ok
 }
 
-// generate_grpc_adapters.go â€” Phase 5 (server adapter) + Phase 6 (client wrapper).
+// generate_grpc_adapters.go — Phase 5 (server adapter) + Phase 6 (client wrapper).
 //
 // The server adapter imports the user's handlers package and converts between
 // the generated protobuf message types (used for gRPC wire serialization) and
@@ -27,7 +27,7 @@ func findStruct(name string) (*grpcStruct, bool) {
 //
 // The user's handlers package path is: <modulePath>/handlers
 
-// â”€â”€â”€ Phase 5: Server Adapter â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Phase 5: Server Adapter ─────────────────────────────────────────────────
 
 func generateServerAdapter(modulePath string, iface *grpcInterface) (string, error) {
 	var b strings.Builder
@@ -47,7 +47,7 @@ func generateServerAdapter(modulePath string, iface *grpcInterface) (string, err
 
 `, handlersImport)
 
-	// Adapter struct â€” holds the user's implementation.
+	// Adapter struct — holds the user's implementation.
 	fmt.Fprintf(&b, "// %sGRPCServer adapts a user-provided handlers.%s implementation\n", iface.Name, iface.Name)
 	fmt.Fprintf(&b, "// to the generated gRPC %sServer interface.\n", iface.Name)
 	fmt.Fprintf(&b, "type %sGRPCServer struct {\n", iface.Name)
@@ -78,7 +78,7 @@ func emitServerMethodForwarder(b *strings.Builder, serviceName string, m grpcMet
 		// User method:        Method_GRPC(ctx, handlers.Req) (*handlers.Resp, error)
 		fmt.Fprintf(b, "func (s *%s) %s(ctx context.Context, req *%s) (*%s, error) {\n",
 			recvType, rpcName, m.ReqType, m.RespType)
-		// Convert pb request â†’ handlers request (field-by-field copy).
+		// Convert pb request → handlers request (field-by-field copy).
 		fmt.Fprintf(b, "\tuserReq := handlers.%s{\n", m.ReqType)
 		if s, ok := findStruct(m.ReqType); ok {
 			for _, f := range s.Fields {
@@ -89,7 +89,7 @@ func emitServerMethodForwarder(b *strings.Builder, serviceName string, m grpcMet
 		// Call user implementation.
 		fmt.Fprintf(b, "\tresp, err := s.impl.%s(ctx, userReq)\n", m.Name)
 		b.WriteString("\tif err != nil {\n\t\treturn nil, err\n\t}\n")
-		// Convert handlers response â†’ pb response.
+		// Convert handlers response → pb response.
 		fmt.Fprintf(b, "\treturn &%s{\n", m.RespType)
 		if s, ok := findStruct(m.RespType); ok {
 			for _, f := range s.Fields {
@@ -102,7 +102,7 @@ func emitServerMethodForwarder(b *strings.Builder, serviceName string, m grpcMet
 	case grpcServerStream:
 		fmt.Fprintf(b, "func (s *%s) %s(req *%s, stream %s) error {\n",
 			recvType, rpcName, m.ReqType, m.StreamType)
-		b.WriteString("\t// ServerSideStreaming adapter â€” streaming not yet fully supported.\n")
+		b.WriteString("\t// ServerSideStreaming adapter — streaming not yet fully supported.\n")
 		b.WriteString("\t// The unary path works; streaming requires stream interface generation.\n")
 		fmt.Fprintf(b, "\treturn status.Errorf(codes.Unimplemented, \"%s streaming not yet supported\")\n", rpcName)
 		b.WriteString("}\n\n")
@@ -110,20 +110,20 @@ func emitServerMethodForwarder(b *strings.Builder, serviceName string, m grpcMet
 	case grpcClientStream:
 		fmt.Fprintf(b, "func (s *%s) %s(stream %s) (*%s, error) {\n",
 			recvType, rpcName, m.StreamType, m.RespType)
-		b.WriteString("\t// ClientSideStreaming adapter â€” streaming not yet fully supported.\n")
+		b.WriteString("\t// ClientSideStreaming adapter — streaming not yet fully supported.\n")
 		fmt.Fprintf(b, "\treturn nil, status.Errorf(codes.Unimplemented, \"%s streaming not yet supported\")\n", rpcName)
 		b.WriteString("}\n\n")
 
 	case grpcBidiStream:
 		fmt.Fprintf(b, "func (s *%s) %s(stream %s) error {\n",
 			recvType, rpcName, m.StreamType)
-		b.WriteString("\t// Bidirectional adapter â€” streaming not yet fully supported.\n")
+		b.WriteString("\t// Bidirectional adapter — streaming not yet fully supported.\n")
 		fmt.Fprintf(b, "\treturn status.Errorf(codes.Unimplemented, \"%s streaming not yet supported\")\n", rpcName)
 		b.WriteString("}\n\n")
 	}
 }
 
-// â”€â”€â”€ Phase 6: Client Wrapper â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Phase 6: Client Wrapper ─────────────────────────────────────────────────
 
 func generateClientWrapper(modulePath string, iface *grpcInterface) (string, error) {
 	var b strings.Builder
@@ -172,7 +172,7 @@ func emitClientMethodWrapper(b *strings.Builder, serviceName string, m grpcMetho
 		// Typed client method: Method(ctx, handlers.Req) (*handlers.Resp, error)
 		fmt.Fprintf(b, "func (c *%s) %s(ctx context.Context, req handlers.%s) (*handlers.%s, error) {\n",
 			recvType, rpcName, m.ReqType, m.RespType)
-		// Convert handlers request â†’ pb request.
+		// Convert handlers request → pb request.
 		fmt.Fprintf(b, "\tpbReq := &%s{\n", m.ReqType)
 		if s, ok := findStruct(m.ReqType); ok {
 			for _, f := range s.Fields {
@@ -183,7 +183,7 @@ func emitClientMethodWrapper(b *strings.Builder, serviceName string, m grpcMetho
 		// Call the gRPC client.
 		fmt.Fprintf(b, "\tpbResp, err := c.client.%s(ctx, pbReq)\n", rpcName)
 		b.WriteString("\tif err != nil {\n\t\treturn nil, err\n\t}\n")
-		// Convert pb response â†’ handlers response.
+		// Convert pb response → handlers response.
 		fmt.Fprintf(b, "\treturn &handlers.%s{\n", m.RespType)
 		if s, ok := findStruct(m.RespType); ok {
 			for _, f := range s.Fields {

@@ -133,7 +133,7 @@ func registerSecurity() {
 				if len(builders) == 0 {
 					body = `func setupSecurity(app *breeze.Breeze, router *breeze.Router) {
 	// The defaults are conservative and framework-agnostic. If your app loads
-	// scripts or styles from a CDN, the default CSP will block them â€” re-run
+	// scripts or styles from a CDN, the default CSP will block them — re-run
 	// with --csp to set a policy that matches what you actually serve.
 	router.Use(middleware.DefaultSecurityMiddleware())
 }`
@@ -152,7 +152,7 @@ func registerSecurity() {
 
 				notes := []string{}
 				if len(builders) == 0 {
-					notes = append(notes, "Using the default header set â€” check the CSP against any CDN or inline script your pages rely on.")
+					notes = append(notes, "Using the default header set — check the CSP against any CDN or inline script your pages rely on.")
 				}
 				return featureOutput{Body: body, Notes: notes}, nil
 			}
@@ -205,7 +205,7 @@ func registerCORS() {
 
 				notes := []string{}
 				if *origins == "*" {
-					notes = append(notes, "Origins is \"*\" â€” any site can call this API. Narrow it before production.")
+					notes = append(notes, "Origins is \"*\" — any site can call this API. Narrow it before production.")
 				}
 				return featureOutput{Body: body, Notes: notes}, nil
 			}
@@ -288,7 +288,7 @@ func registerRateLimit() {
 
 				out := featureOutput{Body: body, Notes: []string{
 					fmt.Sprintf("Limiting to %d requests per %s.", *requests, strings.TrimPrefix(window, "time.")),
-					"The limiter keys on client address, so behind a proxy every request looks like one client â€” set the proxy to pass a real client IP.",
+					"The limiter keys on client address, so behind a proxy every request looks like one client — set the proxy to pass a real client IP.",
 				}}
 				if ctx.HasDashboard {
 					out.Notes = append(out.Notes,
@@ -347,7 +347,7 @@ func setupI18n(app *breeze.Breeze, router *breeze.Router) {
 
 				// NewI18n returns an error when the locale directory contains
 				// no files, so a catalog per locale has to ship with the
-				// block â€” otherwise the generated app fails at boot on the
+				// block — otherwise the generated app fails at boot on the
 				// log.Fatalf above.
 				files := make(map[string]string, len(list))
 				for _, loc := range list {
@@ -360,7 +360,7 @@ func setupI18n(app *breeze.Breeze, router *breeze.Router) {
 					Files: files,
 					Notes: []string{
 						fmt.Sprintf("Scaffolded catalogs for %s in %s (default locale: %s).", strings.Join(list, ", "), *dir, def),
-						"Catalogs must exist before the app boots â€” NewI18n treats an empty locale directory as an error.",
+						"Catalogs must exist before the app boots — NewI18n treats an empty locale directory as an error.",
 					},
 				}, nil
 			}
@@ -407,7 +407,7 @@ func registerJWT() {
 //
 // It is deliberately not registered globally. router.Use would apply it to
 // every route including the one that issues tokens, so login would require the
-// token it exists to hand out. Attach it per route instead â€” Handle takes
+// token it exists to hand out. Attach it per route instead — Handle takes
 // middleware after the handler:
 //
 //	router.Handle(breeze.GET, "/me", handlers.Me, JWTAuth())
@@ -422,7 +422,7 @@ func JWTAuth() breeze.HandlerFunc {
 }
 
 func setupJwt(app *breeze.Breeze, router *breeze.Router) {
-	// Nothing global â€” see JWTAuth above. An empty secret is not a
+	// Nothing global — see JWTAuth above. An empty secret is not a
 	// configuration detail: an empty string is a valid HMAC key, so every token
 	// an attacker signs with "" verifies, carrying whatever claims they chose —
 	// including any role. JWTAuthMiddleware panics on it; this fails first, and
@@ -439,7 +439,7 @@ func setupJwt(app *breeze.Breeze, router *breeze.Router) {
 					"Apply per route: router.Handle(breeze.GET, \"/me\", handlers.Me, JWTAuth()).",
 				}
 				if *refresh {
-					notes = append(notes, fmt.Sprintf("Refresh tokens are on â€” also set %s_REFRESH.", *secretEnv))
+					notes = append(notes, fmt.Sprintf("Refresh tokens are on — also set %s_REFRESH.", *secretEnv))
 				}
 				return featureOutput{Body: body, Notes: notes}, nil
 			}
@@ -473,11 +473,11 @@ func registerOAuth2() {
 			return func(ctx featureCtx) (featureOutput, error) {
 				constant, ok := oauthProviders[strings.ToLower(*provider)]
 				if !ok {
-					return featureOutput{}, fmt.Errorf("unknown provider %q â€” must be one of: discord, github, google, microsoft", *provider)
+					return featureOutput{}, fmt.Errorf("unknown provider %q — must be one of: discord, github, google, microsoft", *provider)
 				}
 				mode := strings.ToLower(*sessionMode)
 				if mode != "cookie" && mode != "jwt" {
-					return featureOutput{}, fmt.Errorf("unknown --session %q â€” must be cookie or jwt", *sessionMode)
+					return featureOutput{}, fmt.Errorf("unknown --session %q — must be cookie or jwt", *sessionMode)
 				}
 
 				secretField := "CookieSecret: os.Getenv(\"OAUTH_COOKIE_SECRET\"),"
@@ -532,7 +532,7 @@ func OAuth2Optional() breeze.HandlerFunc { return oauth2.Optional(OAuth2Config) 
 					"Guard routes with OAuth2Auth(); use OAuth2Optional() where anonymous access is fine.",
 				}
 				if !*secure {
-					notes = append(notes, "Session cookies are not marked Secure â€” fine over localhost, wrong over HTTPS. Re-run with --secure for production.")
+					notes = append(notes, "Session cookies are not marked Secure — fine over localhost, wrong over HTTPS. Re-run with --secure for production.")
 				}
 				return featureOutput{Body: body, Notes: notes}, nil
 			}
@@ -555,7 +555,7 @@ func registerETag() {
 // Note the store has no eviction: no LRU, no TTL, no size bound. It grows with
 // the number of distinct URLs served and never shrinks. That is fine for a
 // bounded set of cacheable endpoints and a slow leak for anything with
-// unbounded paths or query strings â€” check middlewares/cache.go before putting
+// unbounded paths or query strings — check middlewares/cache.go before putting
 // this in front of user-generated URLs.
 var ETagCache = middleware.NewETagCache()
 
@@ -566,7 +566,7 @@ func setupEtag(app *breeze.Breeze, router *breeze.Router) {
 	router.Use(ETagCache.ETagMiddleware())
 }`
 				return featureOutput{Body: body, Notes: []string{
-					"The ETag store is unbounded â€” no LRU or TTL. Keep it off routes with unbounded URLs.",
+					"The ETag store is unbounded — no LRU or TTL. Keep it off routes with unbounded URLs.",
 				}}, nil
 			}
 		},

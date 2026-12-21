@@ -51,7 +51,7 @@ func generateJob(modulePath, name string, args []string) error {
 	b.WriteString("\t// Interval overrides how often Run is called. Zero uses the constant.\n")
 	b.WriteString("\tInterval time.Duration\n\n")
 	b.WriteString("\t// Reporter publishes run status to the developer dashboard. Nil is\n")
-	b.WriteString("\t// valid and means \"do not report\" â€” the job still runs.\n")
+	b.WriteString("\t// valid and means \"do not report\" — the job still runs.\n")
 	b.WriteString("\tReporter *dashboard.Collector\n\n")
 	b.WriteString("\t// Counters are touched only by the Start goroutine.\n")
 	b.WriteString("\truns  int64\n")
@@ -96,7 +96,7 @@ func generateJob(modulePath, name string, args []string) error {
 	b.WriteString("\t}\n}\n\n")
 
 	// report: RegisterTask keys by Name and replaces, so it is both register
-	// and update â€” there is no separate UpdateTask to call.
+	// and update — there is no separate UpdateTask to call.
 	b.WriteString("// report publishes status to the dashboard when one is attached.\n")
 	fmt.Fprintf(&b, "func (j *%s) report(status string, elapsed time.Duration, runErr error) {\n", name)
 	b.WriteString("\tif j.Reporter == nil {\n\t\treturn\n\t}\n\n")
@@ -133,7 +133,7 @@ func generateJob(modulePath, name string, args []string) error {
 		return err
 	}
 
-	// â”€â”€ the features block â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+	// ── the features block ───────────────────────────────────────────────────
 	var body strings.Builder
 	fmt.Fprintf(&body, "// %sJob runs every %s, started by %s.\n", lower, *every, featureSetupFunc("job"+name))
 	fmt.Fprintf(&body, "var %sJob = %s.New%s()\n\n", lower, target.Package, name)
@@ -170,7 +170,7 @@ func generateJob(modulePath, name string, args []string) error {
 		notes = append(notes, "Run `breeze add dashboard` to see run counts and failures in the scheduler panel.")
 	}
 	notes = append(notes,
-		"Started with context.Background() â€” swap in a cancellable context to stop it on shutdown.")
+		"Started with context.Background() — swap in a cancellable context to stop it on shutdown.")
 	printNotes(notes)
 	return nil
 }

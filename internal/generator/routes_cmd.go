@@ -1,11 +1,11 @@
 package generator
 
-// `breeze routes` â€” list the project's generated routes.
+// `breeze routes` — list the project's generated routes.
 //
 // It works by parsing routes_generated.go rather than by building and starting
 // the app. That is a deliberate trade: it means the command works on a project
-// that does not currently compile â€” which is when you most want to see what is
-// registered â€” at the cost of only knowing about routes in that file. Routes
+// that does not currently compile — which is when you most want to see what is
+// registered — at the cost of only knowing about routes in that file. Routes
 // added by hand in main.go, and the ones features mount at runtime (the
 // dashboard's pages, the video prefix, the docs UI), are invisible here, so the
 // output says so rather than implying it is the whole routing table.
@@ -76,7 +76,7 @@ func parseRoutes(fileName string) ([]routeEntry, error) {
 	src, err := os.ReadFile(fileName)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%s not found â€” run this from a project root, after `breeze generate`", fileName)
+			return nil, fmt.Errorf("%s not found — run this from a project root, after `breeze generate`", fileName)
 		}
 		return nil, err
 	}
@@ -241,6 +241,6 @@ func printRouteTable(routes []routeEntry, fileName string) {
 	_ = w.Flush()
 
 	fmt.Printf("\n%d route(s) in %s.\n", len(routes), fileName)
-	fmt.Printf("Routes registered outside this file â€” by hand in main.go, or mounted by a\n" +
-		"feature at runtime (dashboard, video, docs) â€” are not listed.\n")
+	fmt.Printf("Routes registered outside this file — by hand in main.go, or mounted by a\n" +
+		"feature at runtime (dashboard, video, docs) — are not listed.\n")
 }

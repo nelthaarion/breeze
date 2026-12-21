@@ -41,7 +41,7 @@ func mustLoad(t *testing.T, yamlBody string, args ...string) ProjectConfig {
 	return cfg
 }
 
-// â”€â”€â”€ Precedence â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Precedence ──────────────────────────────────────────────────────────────
 
 // TestDefaultsAreValid guards the claim that an empty configuration still
 // describes a working project.
@@ -106,12 +106,12 @@ func TestFlagWithoutYAMLOverridesDefaults(t *testing.T) {
 	}
 }
 
-// â”€â”€â”€ YAML / CLI parity â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── YAML / CLI parity ───────────────────────────────────────────────────────
 
 // TestYAMLAndFlagParity is the core test of the schema's single-source claim.
 //
 // Each case gives the same setting in both spellings. They must produce
-// identical ProjectConfig values â€” not merely both non-default â€” because that is
+// identical ProjectConfig values — not merely both non-default — because that is
 // what proves the two paths write the same field.
 func TestYAMLAndFlagParity(t *testing.T) {
 	cases := []struct {
@@ -215,7 +215,7 @@ func TestEveryFlagPathIsSettable(t *testing.T) {
 	}
 }
 
-// TestUnknownFlagPathIsRejected â€” a mistyped path must not be silently ignored.
+// TestUnknownFlagPathIsRejected — a mistyped path must not be silently ignored.
 func TestUnknownFlagPathIsRejected(t *testing.T) {
 	for _, arg := range []string{
 		"--server.prot=80",
@@ -228,7 +228,7 @@ func TestUnknownFlagPathIsRejected(t *testing.T) {
 	}
 }
 
-// TestUnknownYAMLKeyIsRejected â€” a mistyped key in a config file is the
+// TestUnknownYAMLKeyIsRejected — a mistyped key in a config file is the
 // hardest kind of configuration bug to notice, so it is an error.
 func TestUnknownYAMLKeyIsRejected(t *testing.T) {
 	_, _, err := Load(writeConfig(t, "server:\n  prot: 8080\n"), nil)
@@ -240,7 +240,7 @@ func TestUnknownYAMLKeyIsRejected(t *testing.T) {
 	}
 }
 
-// TestBareBooleanFlag â€” --websocket.enabled with no value means true.
+// TestBareBooleanFlag — --websocket.enabled with no value means true.
 func TestBareBooleanFlag(t *testing.T) {
 	cfg := mustLoad(t, "", "--websocket.enabled")
 	if !cfg.WebSocket.Enabled {
@@ -248,7 +248,7 @@ func TestBareBooleanFlag(t *testing.T) {
 	}
 }
 
-// TestNonConfigArgsArePassedThrough â€” Load must not swallow the command's own
+// TestNonConfigArgsArePassedThrough — Load must not swallow the command's own
 // arguments and flags.
 func TestNonConfigArgsArePassedThrough(t *testing.T) {
 	_, rest, err := Load("", []string{"User", "--force", "--server.port=1234", "name:string"})
@@ -261,7 +261,7 @@ func TestNonConfigArgsArePassedThrough(t *testing.T) {
 	}
 }
 
-// â”€â”€â”€ Type parsing (Â§11) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Type parsing (§11) ──────────────────────────────────────────────────────
 
 func TestParseTypeExprSupportedForms(t *testing.T) {
 	models := map[string]bool{"Address": true, "OrderItem": true}
@@ -324,7 +324,7 @@ func TestUnresolvedTypeErrorNamesModelFieldAndType(t *testing.T) {
 	}
 }
 
-// TestUnresolvedTypeInsideCompositeIsCaught â€” the reference must be resolved
+// TestUnresolvedTypeInsideCompositeIsCaught — the reference must be resolved
 // through the composite, not just at the top level.
 func TestUnresolvedTypeInsideCompositeIsCaught(t *testing.T) {
 	for _, typ := range []string{"[]Ghost", "*Ghost", "map[string]Ghost", "[]*Ghost", "map[string][]*Ghost"} {
@@ -344,7 +344,7 @@ func TestUnresolvedTypeInsideCompositeIsCaught(t *testing.T) {
 	}
 }
 
-// â”€â”€â”€ Dependency resolution (Â§10) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Dependency resolution (§10) ─────────────────────────────────────────────
 
 // orderFixture is the Order/OrderItem/Address example from the specification.
 func orderFixture() ProjectConfig {
@@ -375,7 +375,7 @@ func TestOrderFixtureValidates(t *testing.T) {
 	}
 }
 
-// TestResolveModelOrderEmitsDependenciesFirst â€” a referenced model must be
+// TestResolveModelOrderEmitsDependenciesFirst — a referenced model must be
 // generated before the model referencing it, and exactly once.
 func TestResolveModelOrderEmitsDependenciesFirst(t *testing.T) {
 	cfg := orderFixture()
@@ -403,7 +403,7 @@ func TestResolveModelOrderEmitsDependenciesFirst(t *testing.T) {
 	}
 }
 
-// TestSharedDependencyGeneratedOnce â€” two models referencing the same type must
+// TestSharedDependencyGeneratedOnce — two models referencing the same type must
 // not produce it twice.
 func TestSharedDependencyGeneratedOnce(t *testing.T) {
 	cfg := Defaults()
@@ -431,7 +431,7 @@ func TestSharedDependencyGeneratedOnce(t *testing.T) {
 	}
 }
 
-// TestResolveModelOrderIsDeterministic â€” output order must not depend on map
+// TestResolveModelOrderIsDeterministic — output order must not depend on map
 // iteration, or regeneration would produce spurious diffs.
 func TestResolveModelOrderIsDeterministic(t *testing.T) {
 	cfg := orderFixture()
@@ -450,7 +450,7 @@ func TestResolveModelOrderIsDeterministic(t *testing.T) {
 	}
 }
 
-// TestSelfReferenceAndCyclesDoNotHang â€” mutually recursive models are legal Go
+// TestSelfReferenceAndCyclesDoNotHang — mutually recursive models are legal Go
 // through pointers, so they must be emitted rather than rejected or looped on.
 func TestSelfReferenceAndCyclesDoNotHang(t *testing.T) {
 	cfg := Defaults()
@@ -483,7 +483,7 @@ func names(ms []ModelConfig) []string {
 	return out
 }
 
-// â”€â”€â”€ Validation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Validation ──────────────────────────────────────────────────────────────
 
 func TestValidateRejects(t *testing.T) {
 	cases := map[string]func(*ProjectConfig){
@@ -591,7 +591,7 @@ func TestUnimplementedFleetTransportIsRefusedWithAClearReason(t *testing.T) {
 
 // TestFleetWSURLIsValidated covers the failure that is invisible at runtime:
 // the ws transport falls back to HTTP when it cannot dial, so a bad WebSocket
-// URL does not crash â€” it silently exports over the fallback forever.
+// URL does not crash — it silently exports over the fallback forever.
 func TestFleetWSURLIsValidated(t *testing.T) {
 	cases := map[string]string{
 		"empty":       "",
@@ -611,7 +611,7 @@ func TestFleetWSURLIsValidated(t *testing.T) {
 		})
 	}
 
-	// wss must be accepted, not just ws â€” refusing TLS would be worse than the
+	// wss must be accepted, not just ws — refusing TLS would be worse than the
 	// bug this validation exists to prevent.
 	cfg := Defaults()
 	cfg.Fleet.Enabled = true
@@ -632,7 +632,7 @@ func TestFleetWSURLIsValidated(t *testing.T) {
 	}
 }
 
-// TestValidateReportsEveryProblem â€” fixing a config file should not require
+// TestValidateReportsEveryProblem — fixing a config file should not require
 // one re-run per mistake.
 func TestValidateReportsEveryProblem(t *testing.T) {
 	cfg := Defaults()

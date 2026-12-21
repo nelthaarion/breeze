@@ -8,8 +8,28 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 )
+
+// TestFallbackGoDirectiveMatchesGoMod: a toolchain whose version does not parse (a
+// release candidate, a development build) gets fallbackGoDirective written into the
+// scaffold's go.mod. The scaffold imports breeze, so it cannot ask for an older Go
+// than breeze does. The constant is a copy of the go directive in breeze's own
+// go.mod, and a copy drifts the day that directive is bumped; this reads the real one.
+func TestFallbackGoDirectiveMatchesGoMod(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatalf("reading the module's go.mod: %v", err)
+	}
+	m := regexp.MustCompile(`(?m)^go (\S+)\s*$`).FindSubmatch(data)
+	if m == nil {
+		t.Fatal("go.mod has no go directive")
+	}
+	if want := string(m[1]); fallbackGoDirective != want {
+		t.Fatalf("fallbackGoDirective = %q, but go.mod requires go %s", fallbackGoDirective, want)
+	}
+}
 
 func TestNewCleansUpOnFailure(t *testing.T) {
 	t.Chdir(t.TempDir())

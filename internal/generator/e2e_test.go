@@ -5,7 +5,7 @@ package generator
 //
 // This is the only test in the package that can catch the failure mode that
 // matters here. Every generator routes its output through format.Source, which
-// validates syntax and nothing else â€” a stub calling
+// validates syntax and nothing else — a stub calling
 // `dashboard.InstallDashboard(app)` when the real function is
 // `dashboard.Install(app, router, cfg)` formats perfectly and passes every
 // unit test in this package. It fails at `go build` in the user's project, which
@@ -30,7 +30,7 @@ import (
 // into a skip on any machine without that driver cached, hiding the other
 // twenty features. It gets its own test below.
 //
-// Keep this list exhaustive â€” TestE2EFeatureListIsComplete fails if a feature
+// Keep this list exhaustive — TestE2EFeatureListIsComplete fails if a feature
 // is added to the registry without being covered here.
 var e2eFeatures = [][]string{
 	{"recovery"},
@@ -69,7 +69,7 @@ var e2eFeatures = [][]string{
 }
 
 // e2eGenerators covers every generator kind, including the flag combinations
-// that change which declarations get emitted â€” --methods in particular, because
+// that change which declarations get emitted — --methods in particular, because
 // an import emitted for an excluded handler is a compile error.
 var e2eGenerators = [][]string{
 	{"handler", "Session", "--methods=list,get"},
@@ -186,7 +186,7 @@ func TestEndToEndScaffoldBuilds(t *testing.T) {
 //
 // Without this, a new feature is silently untested: e2eFeatures is a hand-kept
 // list, and nothing else notices when it falls behind. It also catches the
-// inverse â€” an entry naming a feature that does not exist, which is how
+// inverse — an entry naming a feature that does not exist, which is how
 // `workerpool` sat in this list while the registry called it `tuning`.
 func TestE2EFeatureListIsComplete(t *testing.T) {
 	covered := make(map[string]bool, len(e2eFeatures))
@@ -204,7 +204,7 @@ func TestE2EFeatureListIsComplete(t *testing.T) {
 			continue
 		}
 		if !covered[name] {
-			t.Errorf("feature %q (%s) is not covered by e2eFeatures â€” add it so the "+
+			t.Errorf("feature %q (%s) is not covered by e2eFeatures — add it so the "+
 				"scaffold test compiles its generated block", name, f.Summary)
 		}
 	}
@@ -248,7 +248,7 @@ func TestEndToEndMigratorBuilds(t *testing.T) {
 //
 //   - Down read the ledger while holding the lock, and the lock is a row in that
 //     same ledger. It saw a migration numbered -1, found no file for it, and
-//     failed with "applied migration -1 not found in migration files" â€” every
+//     failed with "applied migration -1 not found in migration files" — every
 //     invocation, on every project.
 //   - The rollback order was sorted ascending under a comment claiming
 //     descending, so `down 1` rolled back the *oldest* migration. That one is
@@ -296,7 +296,7 @@ func TestEndToEndMigrateCycle(t *testing.T) {
 	}
 
 	// A file DSN rather than :memory:, because each `go run` is a fresh process
-	// and an in-memory database would not survive between them â€” every command
+	// and an in-memory database would not survive between them — every command
 	// would see an empty ledger and the test would pass no matter what.
 	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "cycle.db"))
 	migrate := func(args ...string) (string, error) {
@@ -366,7 +366,7 @@ func TestEndToEndMigrateCycle(t *testing.T) {
 	}
 	assertApplied("after down 5")
 
-	// Rolling back everything must leave the ledger clean enough to re-apply â€”
+	// Rolling back everything must leave the ledger clean enough to re-apply —
 	// a leaked lock row would make this fail with "another migration is running".
 	if out, err := migrate("up"); err != nil {
 		t.Fatalf("migrate up after full rollback: %v\n%s", err, out)
@@ -395,7 +395,7 @@ func TestEndToEndMigrateCycle(t *testing.T) {
 // this when it happens, and the re-run needs no --force because the block still
 // carries the checksum it was written with.
 //
-// What must hold is that the passes converge and then stay put â€” a block that
+// What must hold is that the passes converge and then stay put — a block that
 // kept being rewritten would mean a generator whose output is not a function of
 // its inputs.
 func TestEndToEndAddIsIdempotent(t *testing.T) {
@@ -421,7 +421,7 @@ func TestEndToEndAddIsIdempotent(t *testing.T) {
 
 	apply("first pass")
 	if second, third := apply("second pass"), apply("third pass"); second != third {
-		t.Errorf("%s kept changing after the second full pass â€” add does not converge", featuresFileName)
+		t.Errorf("%s kept changing after the second full pass — add does not converge", featuresFileName)
 	}
 }
 
@@ -430,7 +430,7 @@ func TestEndToEndAddIsIdempotent(t *testing.T) {
 // One feature in a fresh project has nothing to compose with, so a second add
 // has nothing it could legitimately change: any difference at all is a bug in
 // that feature. Running them in isolation is also what makes a failure legible
-// â€” the whole-project test can only report that some block moved, whereas this
+// — the whole-project test can only report that some block moved, whereas this
 // names the feature.
 //
 // The failure it was written for: upsertBlock gofmts the file it writes, and
@@ -475,7 +475,7 @@ func TestAddIsIdempotentPerFeature(t *testing.T) {
 // buys: changing a flag is a re-run, not an error.
 //
 // This is the documented way to reconfigure a feature ("re-running replaces
-// that block"), and before blocks carried a checksum it failed â€” a block whose
+// that block"), and before blocks carried a checksum it failed — a block whose
 // body differed was indistinguishable from one edited by hand, so add refused
 // both and warned about losing edits that did not exist.
 func TestAddReplacesWhenFlagsChange(t *testing.T) {
@@ -500,7 +500,7 @@ func TestAddReplacesWhenFlagsChange(t *testing.T) {
 		t.Errorf("the new basepath is not in %s:\n%s", featuresFileName, content)
 	}
 	if strings.Contains(string(content), `"/admin"`) {
-		t.Errorf("the old basepath survived in %s â€” the block was not replaced", featuresFileName)
+		t.Errorf("the old basepath survived in %s — the block was not replaced", featuresFileName)
 	}
 }
 
@@ -562,7 +562,7 @@ func TestAddRefusesToClobberHandEdits(t *testing.T) {
 //
 // Silence here is the bad outcome: `add dashboard` then `add events` leaves the
 // dashboard's live Events page permanently empty, and nothing about the project
-// â€” it compiles, it serves, the page renders â€” indicates why.
+// — it compiles, it serves, the page renders — indicates why.
 func TestAddReportsStaleDependents(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := runNew([]string{"stale", "--module=example.com/stale"}); err != nil {
@@ -627,6 +627,6 @@ func TestGeneratedFeatureBlocksAreIdempotent(t *testing.T) {
 	}
 
 	if first, second := run(), run(); first != second {
-		t.Errorf("re-running ws/job generators changed %s â€” the blocks are not idempotent", featuresFileName)
+		t.Errorf("re-running ws/job generators changed %s — the blocks are not idempotent", featuresFileName)
 	}
 }

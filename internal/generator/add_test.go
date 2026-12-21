@@ -5,7 +5,7 @@ package generator
 // The failure mode these guard against is drift between three lists that must
 // agree but live apart: the registry itself, the feature names printUsage
 // advertises, and the alias table. Nothing about a mismatch is a compile error
-// â€” `breeze add workerpool` just reports "unknown feature" for a subsystem the
+// — `breeze add workerpool` just reports "unknown feature" for a subsystem the
 // help text promised.
 
 import (
@@ -23,20 +23,20 @@ func TestFeatureRegistryInvariants(t *testing.T) {
 			t.Errorf("feature registered under %q but names itself %q", name, f.Name)
 		}
 		if name != strings.ToLower(name) {
-			t.Errorf("feature %q is not lowercase â€” args[0] is lowercased before lookup, so it is unreachable", name)
+			t.Errorf("feature %q is not lowercase — args[0] is lowercased before lookup, so it is unreachable", name)
 		}
 		if strings.TrimSpace(f.Summary) == "" {
-			t.Errorf("feature %q has no Summary â€” `add --list` would show a blank line", name)
+			t.Errorf("feature %q has no Summary — `add --list` would show a blank line", name)
 		}
 		if f.Build == nil {
-			t.Errorf("feature %q has a nil Build â€” add would panic", name)
+			t.Errorf("feature %q has a nil Build — add would panic", name)
 		}
 		if f.Priority <= 0 {
 			t.Errorf("feature %q has priority %d; priorities order the dispatcher and must be positive", name, f.Priority)
 		}
 		for _, dep := range f.DependsOn {
 			if _, ok := features[dep]; !ok {
-				t.Errorf("feature %q depends on %q, which is not a registered feature â€” the stale-block warning would name a command that fails", name, dep)
+				t.Errorf("feature %q depends on %q, which is not a registered feature — the stale-block warning would name a command that fails", name, dep)
 			}
 			if dep == name {
 				t.Errorf("feature %q lists itself in DependsOn", name)
@@ -71,7 +71,7 @@ func generateFeature(t *testing.T, f *feature, ctx featureCtx) featureOutput {
 //
 // Both directions of a mismatch are worth failing on. A dependency the
 // generator has but the table omits means `add events` stays silent about a
-// block it just invalidated â€” the case that leaves a dashboard's Events page
+// block it just invalidated — the case that leaves a dashboard's Events page
 // permanently empty with no signal anywhere. A dependency in the table the
 // generator does not have means add prints a re-run instruction that would
 // change nothing.
@@ -112,10 +112,10 @@ func TestDependsOnMatchesWhatGeneratorsRead(t *testing.T) {
 
 			switch {
 			case reads && !declared:
-				t.Errorf("feature %q generates different code when %q is installed but does not list it in DependsOn â€” "+
+				t.Errorf("feature %q generates different code when %q is installed but does not list it in DependsOn — "+
 					"`breeze add %s` will not report that %q needs re-running", name, in.name, in.name, name)
 			case declared && !reads:
-				t.Errorf("feature %q lists %q in DependsOn but generates identical code either way â€” "+
+				t.Errorf("feature %q lists %q in DependsOn but generates identical code either way — "+
 					"the stale-block warning would be noise", name, in.name)
 			}
 		}
@@ -132,7 +132,7 @@ func TestFeatureAliasesResolve(t *testing.T) {
 			t.Errorf("alias %q resolves to %q, which is not a registered feature", alias, canonical)
 		}
 		if _, ok := features[alias]; ok {
-			t.Errorf("alias %q is also a real feature name â€” the alias is dead code and the note it prints would be wrong", alias)
+			t.Errorf("alias %q is also a real feature name — the alias is dead code and the note it prints would be wrong", alias)
 		}
 		if alias != strings.ToLower(alias) {
 			t.Errorf("alias %q is not lowercase, so it can never match the lowercased input", alias)
@@ -157,6 +157,19 @@ func TestResolveFeatureName(t *testing.T) {
 	}
 }
 
+func TestAddTypoDiagnostic(t *testing.T) {
+	err := runAdd([]string{"dashbord"})
+	if err == nil {
+		t.Fatal("expected an unknown feature error")
+	}
+	// Check the rendered punctuation, independently of how it is encoded in the source.
+	line, _, _ := strings.Cut(err.Error(), "\n")
+	const want = "unknown feature \"dashbord\" \u2014 did you mean \"dashboard\"?"
+	if line != want {
+		t.Fatalf("first diagnostic line = %q, want %q", line, want)
+	}
+}
+
 func TestSuggestFeature(t *testing.T) {
 	// Within the two-edit cutoff.
 	if s := suggestFeature("dashboad"); !strings.Contains(s, `"dashboard"`) {
@@ -175,7 +188,7 @@ func TestSuggestFeature(t *testing.T) {
 
 // TestSuggestFeatureIsDeterministic guards the sort in suggestionCandidates.
 // Both maps it draws from have randomised iteration order, so without it a tie
-// between two equally-distant names produced a different suggestion per run â€”
+// between two equally-distant names produced a different suggestion per run —
 // and an intermittently-failing assertion above.
 func TestSuggestFeatureIsDeterministic(t *testing.T) {
 	first := suggestFeature("dashboad")

@@ -14,7 +14,7 @@ type field struct {
 	JSON string // json tag, e.g. "email"
 	Type string // Go type, e.g. "string"
 
-	// Validate is the contents of the validate:"â€¦" struct tag, empty when the
+	// Validate is the contents of the validate:"…" struct tag, empty when the
 	// field carries no rules. binding.Bind reads that tag, so this is the whole
 	// mechanism by which a generated request struct gets validated.
 	Validate string
@@ -47,7 +47,7 @@ func supportedFieldTypeList() string {
 // validating that each name is a legal Go identifier, each type is supported,
 // and each validation rule is one the binding package actually implements.
 //
-// The rules segment is optional and lands in the validate:"â€¦" tag verbatim:
+// The rules segment is optional and lands in the validate:"…" tag verbatim:
 //
 //	breeze generate resource User name:string:required,min=2 email:string:required,email
 //
@@ -63,7 +63,7 @@ func parseFields(args []string) ([]field, error) {
 		// after the second is the rules segment.
 		parts := strings.SplitN(arg, ":", 3)
 		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-			return nil, fmt.Errorf("invalid field %q â€” expected name:type[:rules] (e.g. email:string or email:string:required,email)", arg)
+			return nil, fmt.Errorf("invalid field %q — expected name:type[:rules] (e.g. email:string or email:string:required,email)", arg)
 		}
 		name, typ := parts[0], parts[1]
 		rules := ""
@@ -72,10 +72,10 @@ func parseFields(args []string) ([]field, error) {
 		}
 
 		if !token.IsIdentifier(name) {
-			return nil, fmt.Errorf("invalid field name %q â€” must be a valid Go identifier", name)
+			return nil, fmt.Errorf("invalid field name %q — must be a valid Go identifier", name)
 		}
 		if !supportedFieldTypes[typ] {
-			return nil, fmt.Errorf("unsupported field type %q for %q â€” supported types: %s", typ, name, supportedFieldTypeList())
+			return nil, fmt.Errorf("unsupported field type %q for %q — supported types: %s", typ, name, supportedFieldTypeList())
 		}
 
 		validate, err := parseValidateSpec(rules, name, typ)
@@ -96,8 +96,8 @@ func parseFields(args []string) ([]field, error) {
 }
 
 // parseFieldsNoRules parses fields for a generator whose struct is never bound
-// from a request â€” a model is filled by Scan, an event is constructed in
-// process â€” and so rejects a rules segment instead of accepting one it would
+// from a request — a model is filled by Scan, an event is constructed in
+// process — and so rejects a rules segment instead of accepting one it would
 // then drop.
 //
 // The alternative was to emit the validate tag anyway. That is worse: on a model
@@ -110,7 +110,7 @@ func parseFieldsNoRules(kind string, args []string) ([]field, error) {
 		// segment. Caught before parseFields so the message names the real
 		// problem rather than reporting an unknown rule.
 		if strings.Count(arg, ":") >= 2 {
-			return nil, fmt.Errorf("field %q carries validation rules, which `generate %s` cannot use â€” only `generate resource` binds a request through binding.Bind, which is what reads a validate tag", arg, kind)
+			return nil, fmt.Errorf("field %q carries validation rules, which `generate %s` cannot use — only `generate resource` binds a request through binding.Bind, which is what reads a validate tag", arg, kind)
 		}
 	}
 	return parseFields(args)
@@ -151,10 +151,10 @@ func parseValidateSpec(spec, fieldName, typ string) (string, error) {
 			}
 		case validateRulesNeedingArg[ruleName]:
 			if strings.TrimSpace(arg) == "" {
-				return "", fmt.Errorf("rule %q on field %q needs an argument, as in %s=â€¦", ruleName, fieldName, ruleName)
+				return "", fmt.Errorf("rule %q on field %q needs an argument, as in %s=…", ruleName, fieldName, ruleName)
 			}
 		default:
-			return "", fmt.Errorf("unknown validation rule %q on field %q â€” supported rules: email, max=N, min=N, oneof=a b c, required", ruleName, fieldName)
+			return "", fmt.Errorf("unknown validation rule %q on field %q — supported rules: email, max=N, min=N, oneof=a b c, required", ruleName, fieldName)
 		}
 
 		// email compares a string against a regexp; on any other kind
@@ -175,7 +175,7 @@ func parseValidateSpec(spec, fieldName, typ string) (string, error) {
 //
 // Only strings get a default. "required" means non-zero to binding's validator,
 // so defaulting it on a number would reject age=0 and on a bool would reject
-// false â€” a generated bug rather than a generated convenience. Numeric and bool
+// false — a generated bug rather than a generated convenience. Numeric and bool
 // fields are therefore left open for the user to constrain explicitly.
 func withValidationDefaults(fields []field) []field {
 	out := make([]field, len(fields))
@@ -212,7 +212,7 @@ func usesValidation(fields []field) bool {
 }
 
 // exportedFieldName turns a field argument into a Go-exported name.
-// "email" becomes Email and "placed_at" becomes PlacedAt â€” a snake_case
+// "email" becomes Email and "placed_at" becomes PlacedAt — a snake_case
 // argument is idiomatic to type on the command line but produces a field name
 // that go vet's own style checks flag, so the underscores are folded here. A
 // name that is already camelCase is only capitalized.
@@ -254,8 +254,8 @@ func columnName(f field) string {
 }
 
 // sqlTypes maps Go field types onto portable SQL column types. TEXT for slices
-// because a portable array type does not exist â€” Postgres has TEXT[], SQLite
-// does not â€” and picking one would make the generated migration non-portable
+// because a portable array type does not exist — Postgres has TEXT[], SQLite
+// does not — and picking one would make the generated migration non-portable
 // for the sake of a column the user is expected to edit anyway.
 var sqlTypes = map[string]string{
 	"string":        "TEXT",

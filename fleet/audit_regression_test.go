@@ -9,9 +9,10 @@ package fleet
 //   - payload redaction matched a dozen exact key spellings only.
 
 import (
-	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/nelthaarion/breeze/v2"
 )
@@ -52,38 +53,71 @@ func TestUnsampledReturnedErrorIsStillExported(t *testing.T) {
 }
 
 func TestHeartbeatErrorRateIsNotSkewedBySampling(t *testing.T) {
-	rt := newRecordingTransport()
-	tr := New(TracerConfig{
-		Enabled: true, SampleRate: 0, ServiceName: "svc",
-		AggregatorURL: "http://aggregator", Transport: rt,
+	synctest.Test(t, func(t *testing.T) {
+		rt := newRecordingTransport()
+		tr := New(TracerConfig{
+			Enabled: true, SampleRate: 0, ServiceName: "svc",
+			AggregatorURL: "http://aggregator", Transport: rt,
+			HeartbeatInterval: time.Hour,
+		})
+		defer closeTracer(t, tr)
+
+		run := func(h breeze.HandlerFunc) {
+			ctx := breeze.NewContext(breeze.GET, "/x")
+			ctx.Req = newRequest(breeze.GET, "/x", nil)
+			ctx.SetMiddlewareChain([]breeze.HandlerFunc{Middleware(tr)}, h)
+			_ = ctx.Next()
+		}
+		for i := 0; i < 99; i++ {
+			run(ok)
+		}
+		run(func(ctx *breeze.Context) error { return errors.New("one real failure") })
+
+		// Advance virtual time without touching the heartbeat goroutine's state.
+		time.Sleep(time.Second)
+		tr.sendHeartbeat(t.Context())
+		hbs := rt.exportedHeartbeats()
+		if len(hbs) != 1 {
+			t.Fatalf("got %d heartbeats, want 1", len(hbs))
+		}
+		// Only the failure is exported, but all 100 requests count toward both rates.
+		if hb := hbs[0]; hb.ErrorRate != 0.01 || hb.RPS != 100 {
+			t.Fatalf("ErrorRate = %v, RPS = %v; want 0.01 and 100", hb.ErrorRate, hb.RPS)
+		}
 	})
-	defer closeTracer(t, tr)
+}
 
-	run := func(h breeze.HandlerFunc) {
-		ctx := breeze.NewContext(breeze.GET, "/x")
-		ctx.Req = newRequest(breeze.GET, "/x", nil)
-		ctx.SetMiddlewareChain([]breeze.HandlerFunc{Middleware(tr)}, h)
-		_ = ctx.Next()
-	}
-	for i := 0; i < 99; i++ {
-		run(ok)
-	}
-	run(func(ctx *breeze.Context) error { return errors.New("one real failure") })
+func TestHeartbeatErrorRateDoesNotDependOnTheClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := newRecordingTransport()
+		tr := &Tracer{enabled: true, transport: rt, lastHeartbeatAt: time.Now()}
 
-	tr.sendHeartbeat(context.Background())
-	hbs := rt.exportedHeartbeats()
-	if len(hbs) == 0 {
-		t.Fatal("no heartbeat sent")
-	}
-	hb := hbs[len(hbs)-1]
-	// 1 failure in 100 requests. Counting recorded spans instead would give
-	// 1 error in 1 recorded span = 100%.
-	if hb.ErrorRate < 0.009 || hb.ErrorRate > 0.011 {
-		t.Fatalf("ErrorRate = %v, want ~0.01 (1 of 100 requests)", hb.ErrorRate)
-	}
-	if hb.RPS <= 0 {
-		t.Fatalf("RPS = %v, want > 0", hb.RPS)
-	}
+		// No time passes between the start of the window and the first heartbeat.
+		tr.noteRequest(false)
+		tr.noteRequest(true)
+		tr.sendHeartbeat(t.Context())
+
+		// The next window must not include either of the previous requests.
+		time.Sleep(time.Second)
+		tr.noteRequest(false)
+		tr.sendHeartbeat(t.Context())
+
+		// With no new requests, neither rate should carry over or become NaN.
+		time.Sleep(time.Second)
+		tr.sendHeartbeat(t.Context())
+
+		hbs := rt.exportedHeartbeats()
+		want := []Heartbeat{{ErrorRate: 0.5}, {RPS: 1}, {}}
+		if len(hbs) != len(want) {
+			t.Fatalf("got %d heartbeats, want %d", len(hbs), len(want))
+		}
+		for i, hb := range hbs {
+			if hb.ErrorRate != want[i].ErrorRate || hb.RPS != want[i].RPS {
+				t.Errorf("window %d: ErrorRate = %v, RPS = %v; want %v and %v",
+					i, hb.ErrorRate, hb.RPS, want[i].ErrorRate, want[i].RPS)
+			}
+		}
+	})
 }
 
 func TestPayloadRedactionCoversKeyVariants(t *testing.T) {

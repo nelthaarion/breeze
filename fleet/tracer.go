@@ -594,14 +594,22 @@ func (t *Tracer) sendHeartbeat(ctx context.Context) {
 
 	// Rates over the window since the last heartbeat, not since process
 	// start — a long-running service's current load is the useful number.
+	//
+	// The error rate is a ratio of two counters and needs no clock, so it is
+	// reported whenever the window saw a request. Only RPS divides by time, and
+	// a window the clock measured as empty has no rate to give. That happens:
+	// the clock advances in steps (as coarse as 15.6 ms on Windows), and two
+	// heartbeats can land in one. Computing both under the elapsed check threw
+	// the window's errors away with its rate, for good, because the counters
+	// below move on either way.
+	deltaReq := recorded - t.lastRecordedAtSend
+	deltaErr := errored - t.lastErroredAtSend
 	var rps, errRate float64
+	if deltaReq > 0 {
+		errRate = float64(deltaErr) / float64(deltaReq)
+	}
 	if elapsed := now.Sub(t.lastHeartbeatAt).Seconds(); elapsed > 0 {
-		deltaReq := recorded - t.lastRecordedAtSend
-		deltaErr := errored - t.lastErroredAtSend
 		rps = float64(deltaReq) / elapsed
-		if deltaReq > 0 {
-			errRate = float64(deltaErr) / float64(deltaReq)
-		}
 	}
 	t.lastHeartbeatAt = now
 	t.lastHeartbeatNanos.Store(now.UnixNano())

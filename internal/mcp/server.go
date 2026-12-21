@@ -173,7 +173,7 @@ func (s *Server) registerMethods() {
 	s.reg.RegisterBlocking("notifications/initialized", func(ctx *rpc.Context) {})
 }
 
-// handleInitialize answers the handshake.
+// handleServerDiscover answers server/discover with the server's capabilities.
 func (s *Server) handleServerDiscover(ctx *rpc.Context) {
 	// 2026-07-28 uses server/discover instead of initialize for optional
 	// capability discovery. Keep this handler side-effect free so it is safe to
@@ -187,6 +187,7 @@ func (s *Server) handleServerDiscover(ctx *rpc.Context) {
 	})
 }
 
+// handleInitialize answers the handshake.
 func (s *Server) handleInitialize(ctx *rpc.Context) {
 	s.emit(Event{Kind: EventHandshake})
 	ctx.Result(initializeResult{

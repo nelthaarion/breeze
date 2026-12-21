@@ -133,7 +133,7 @@ func validateModernRequestHeaders(h http.Header, body []byte) error {
 	return nil
 }
 
-// probeRequest reads only the fields needed by the modern transport validator.
+// modernProbe holds only the fields the modern transport validator needs.
 type modernProbe struct {
 	Method string `json:"method"`
 	Params struct {
@@ -141,6 +141,8 @@ type modernProbe struct {
 	} `json:"params"`
 }
 
+// probeRequest decodes body into a modernProbe. It reports false for a body that
+// is not JSON or that names no method.
 func probeRequest(body []byte) (modernProbe, bool) {
 	var p modernProbe
 	if err := json.Unmarshal(body, &p); err != nil || p.Method == "" {

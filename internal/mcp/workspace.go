@@ -440,13 +440,9 @@ func runInSandbox(dir, watch string, fn func() error) (sandboxRun, error) {
 	}, nil
 }
 
-// applyChanges copies the named paths from a sandbox into a target directory,
-// and undoes the whole set if any one of them fails.
-//
-// This is the only place in the package that writes to a real project. It is
-// small on purpose: everything upstream has already decided what the change is,
-// so the one thing that can go wrong here is I/O, and the one thing that must
-// not happen is a half-applied commit.
+// confinedJoin joins rel onto root and refuses a rel that would leave it: an empty
+// path, an absolute one, or one that cleans to the root itself or to something
+// above it.
 func confinedJoin(root, rel string) (string, error) {
 	if strings.TrimSpace(rel) == "" {
 		return "", fmt.Errorf("empty path")
@@ -463,6 +459,13 @@ func confinedJoin(root, rel string) (string, error) {
 	return joined, nil
 }
 
+// applyChanges copies the named paths from a sandbox into a target directory,
+// and undoes the whole set if any one of them fails.
+//
+// This is the only place in the package that writes to a real project. It is
+// small on purpose: everything upstream has already decided what the change is,
+// so the one thing that can go wrong here is I/O, and the one thing that must
+// not happen is a half-applied commit.
 func applyChanges(from, to string, changes []fileChange) (err error) {
 	type undo struct {
 		path    string

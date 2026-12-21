@@ -100,13 +100,8 @@ type liveError struct {
 
 func (e *liveError) Error() string { return e.Message }
 
-// normaliseBaseURL turns what a caller is likely to pass into something that can
-// be joined with a path.
-//
-// A bare host:port is accepted because that is what a person reads off a startup
-// log, and rejecting it would be pedantry. A trailing slash is trimmed so that
-// joining never produces a double slash, which some routers treat as a different
-// path.
+// liveServiceAllowlist is the operator's allowlist of hosts for the live inspection
+// tools, read once when the package is initialised; see loadLiveServiceAllowlist.
 var liveServiceAllowlist = loadLiveServiceAllowlist()
 
 // loadLiveServiceAllowlist reads an operator-controlled allowlist once. The safe
@@ -123,6 +118,13 @@ func loadLiveServiceAllowlist() map[string]bool {
 	return out
 }
 
+// normaliseBaseURL turns what a caller is likely to pass into something that can
+// be joined with a path.
+//
+// A bare host:port is accepted because that is what a person reads off a startup
+// log, and rejecting it would be pedantry. A trailing slash is trimmed so that
+// joining never produces a double slash, which some routers treat as a different
+// path.
 func normaliseBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

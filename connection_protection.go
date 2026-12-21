@@ -166,16 +166,16 @@ func (p *connectionProtection) release(ip netip.Addr) {
 	p.mu.Unlock()
 }
 
-func (protection *connectionProtection) adoptHTTPClient(state *connState, req *HTTPRequest) bool {
-	if protection == nil || state == nil || req == nil {
+func (p *connectionProtection) adoptHTTPClient(state *connState, req *HTTPRequest) bool {
+	if p == nil || state == nil || req == nil {
 		return true
 	}
 	base := state.proxyClient
 	if !base.IsValid() {
 		base = state.peer
 	}
-	client := protection.resolver.Resolve(base, req.Header["forwarded"], req.Header["x-forwarded-for"])
-	if state.guardAdmitted && !protection.rekey(state.guardIP, client) {
+	client := p.resolver.Resolve(base, req.Header["forwarded"], req.Header["x-forwarded-for"])
+	if state.guardAdmitted && !p.rekey(state.guardIP, client) {
 		return false
 	}
 	state.guardIP = client.Unmap()

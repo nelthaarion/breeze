@@ -184,6 +184,22 @@ func TestHungStoppingListenerCannotOutliveTheStopContext(t *testing.T) {
 	defer sub.Unsubscribe()
 	defer close(release)
 
+	// Stop's context ends while the listener above is still hanging, so by the time Stop emits
+	// ApplicationStopped there is no time left to wait for it, and emitBounded does not: it
+	// leaves the delivery to finish on its own goroutine and returns. That is the behaviour
+	// under test, and it means this server's last event is still on its way when Stop is back.
+	// events.Default is one bus for the whole process, so a delivery that has not started when
+	// this test returns goes to whoever has subscribed by then, which is the next test, the one
+	// that asserts a server which never ran emits nothing. Seeing the event here is what makes
+	// it safe to return: a dispatch walks the listeners registered when it began.
+	stoppedDelivered := make(chan struct{})
+	var deliveredOnce sync.Once
+	stoppedSub := events.On(events.ApplicationStopped{}, func(*events.Context, events.ApplicationStopped) error {
+		deliveredOnce.Do(func() { close(stoppedDelivered) })
+		return nil
+	})
+	defer stoppedSub.Unsubscribe()
+
 	app, _, runErr := stopTestServer(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
@@ -200,6 +216,12 @@ func TestHungStoppingListenerCannotOutliveTheStopContext(t *testing.T) {
 		t.Fatalf("Stop took %s", time.Since(start))
 	}
 	_ = runErr()
+
+	select {
+	case <-stoppedDelivered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ApplicationStopped was never delivered: giving up the wait must not give up the delivery")
+	}
 }
 
 // TestStopWithoutRunEmitsNothing: a server that never ran has nothing that is stopping.

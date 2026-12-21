@@ -109,8 +109,17 @@ func TestUDPLoopbackEchoAfterCallback(t *testing.T) {
 			if got := string(udpExchange(t, client, address, []byte("echo"))); got != "echo" {
 				t.Fatalf("echo = %q", got)
 			}
-			if stats := server.Stats(); stats.RXDatagrams != 1 || stats.TXDatagrams != 1 || stats.RXBytes != 4 || stats.TXBytes != 4 {
-				t.Fatalf("unexpected stats: %+v", stats)
+			// The client can read the echo the moment the send syscall has handed it over,
+			// before the sender has counted it, so the transmit counters are waited for
+			// rather than read. The receive side is counted before the handler runs.
+			for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+				stats := server.Stats()
+				if stats.RXDatagrams == 1 && stats.TXDatagrams == 1 && stats.RXBytes == 4 && stats.TXBytes == 4 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("unexpected stats: %+v", stats)
+				}
 			}
 		})
 	}

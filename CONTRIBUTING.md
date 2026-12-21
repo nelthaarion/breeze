@@ -74,12 +74,14 @@ git push origin feature/my-feature
 
 ## Security Scanning
 
-The repository runs automated security checks on pushes, pull requests, and weekly schedules:
+The security workflows have different triggers:
 
-- **CodeQL** for static analysis
-- **govulncheck** for Go vulnerability detection
-- **Gitleaks** for secret scanning
-- **Dependabot** for weekly dependency updates
+| Check | Purpose | When it runs |
+|---|---|---|
+| **CodeQL** | Static analysis | Pushes and pull requests targeting `main` or `master`, and weekly |
+| **govulncheck** | Go vulnerability detection | Weekly and manually through GitHub Actions |
+| **Gitleaks** | Secret scanning | Pushes and pull requests targeting `main` or `master`, and weekly |
+| **Dependabot** | Dependency updates | Weekly |
 
 When a security check fails:
 
@@ -90,7 +92,8 @@ When a security check fails:
 For maintainers:
 
 - Enable GitHub secret scanning and push protection when your plan supports it.
-- Require `CodeQL / Analyze`, `govulncheck / Scan dependencies and code`, and `Secret Scan / Gitleaks` in branch protection rules.
+- Require the pull-request checks listed in `.github/SECURITY_TRIAGE.md` in branch protection rules.
+- `govulncheck` is scheduled/manual-only. Restore its pull-request trigger before making it a required PR check; otherwise a new commit can wait indefinitely for a check that is never scheduled.
 - Follow `.github/SECURITY_TRIAGE.md` for severity and response expectations.
 
 ---

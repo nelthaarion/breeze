@@ -107,6 +107,10 @@ var (
 	resp500 = []byte("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\n\r\nInternal Server Error")
 )
 
+// defaultMaxRequestBody is the request-body limit a new server starts with: 8 MiB.
+// SetMaxRequestBody changes it.
+const defaultMaxRequestBody = 8 << 20
+
 // New creates a Breeze server with the given router and worker pool.
 //
 // The pool's OverflowPolicy MUST be OverflowSpawn (or OverflowReject) —
@@ -117,8 +121,12 @@ var (
 // Use breeze.NewEventLoopWorkerPool(n) to create a suitable pool. The
 // deprecated breeze.NewWorkerPool(n) also works (it uses OverflowSpawn
 // for backward compatibility).
-const defaultMaxRequestBody = 8 << 20
-
+//
+// The pool may be nil. A server without one hands blocking routes and WebSocket
+// callbacks to bare goroutines, with nothing bounding how many run at once, and
+// leaves the event-loop count to gnet (one loop, or one per core when Run is
+// asked for multiCore) unless SetEngineConfig names one. That suits a server
+// whose routes are all inline; anything that blocks under load wants a pool.
 func New(router *Router, pool *WorkerPool) *Breeze {
 	s := &Breeze{
 		BuiltinEventEngine: &gnetplus.BuiltinEventEngine{},

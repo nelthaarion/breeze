@@ -324,44 +324,6 @@ func RouterResolver(router *breeze.Router) RouteResolver {
 	}
 }
 
-// splitRoutePath splits a request path into segments, ignoring leading and
-// trailing slashes so "/orders/" and "/orders" match the same route.
-func splitRoutePath(p string) []string {
-	if len(p) > 0 && p[0] == '/' {
-		p = p[1:]
-	}
-	if len(p) > 0 && p[len(p)-1] == '/' {
-		p = p[:len(p)-1]
-	}
-	if p == "" {
-		return nil
-	}
-	return strings.Split(p, "/")
-}
-
-// routeSegmentsMatch reports whether a registered route matches the request's
-// segments, with ":param" matching any single segment and a wildcard route
-// matching any longer path.
-func routeSegmentsMatch(rt breeze.RouteInfo, req []string) bool {
-	segs := rt.Segments()
-	if rt.HasWildcard() {
-		if len(req) < len(segs) {
-			return false
-		}
-	} else if len(segs) != len(req) {
-		return false
-	}
-	for i, s := range segs {
-		if len(s) > 0 && s[0] == ':' {
-			continue
-		}
-		if i >= len(req) || s != req[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // timelineStepsFrom returns the dashboard's captured timeline for this request.
 //
 // Read from the context rather than held as a pointer because the dashboard

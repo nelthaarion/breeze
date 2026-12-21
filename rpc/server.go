@@ -209,11 +209,9 @@ func (s *Server) RefreshBlocking() {
 	s.blockingCount.Store(n)
 }
 
-// OnTraffic is called by gnet for every read event.
-//
-// The shape mirrors Breeze.OnTraffic: take the bytes, prepend anything left over
-// from the previous event, frame out as many complete messages as are present,
-// and stash the remainder in the connection's own context.
+// requestLimit is the byte limit applied to one request: the smaller of the
+// message limit and the request-body limit, where a limit of zero or less is not
+// set.
 func (s *Server) requestLimit() int {
 	limit := s.maxMessageBytes
 	if n := s.maxRequestBody.Load(); n > 0 && (limit <= 0 || n < int64(limit)) {
@@ -225,6 +223,11 @@ func (s *Server) requestLimit() int {
 	return limit
 }
 
+// OnTraffic is called by gnet for every read event.
+//
+// The shape mirrors Breeze.OnTraffic: take the bytes, prepend anything left over
+// from the previous event, frame out as many complete messages as are present,
+// and stash the remainder in the connection's own context.
 func (s *Server) OnTraffic(c gnetplus.Conn) gnetplus.Action {
 	data, _ := c.Next(-1)
 	st, _ := c.Context().(*connState)

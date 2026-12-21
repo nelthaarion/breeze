@@ -505,23 +505,10 @@ func (r *route) matchesSegments(segs []string) bool {
 	return true
 }
 
-// lookup resolves req to a route.
-//
-// Resolution order:
-//
-//  1. Exact-path map (methodIndex.static): fully static routes that no earlier
-//     dynamic route can shadow are found with a single hash of the path.
-//  2. Segment trie (methodIndex.root, router_trie.go): everything else - routes
-//     with :params, trailing wildcards, and static routes that an earlier dynamic
-//     route would shadow - is resolved by walking the request's segments through a
-//     trie. The walk returns the matching route with the lowest registration
-//     index, which is exactly what the ordered scan it replaces returned, so
-//     "first registered wins" is unchanged; only the cost moves from O(routes) to
-//     O(path depth).
-//  3. bucketOther (HEAD, TRACE, CONNECT, extension methods) mixes methods in one
-//     bucket and holds few routes, so it keeps the ordered scan.
-//
-// When params is non-nil it came from the pooled params set and the caller owns it.
+// splitPathSegments splits path at every '/' and returns the segments. They are
+// written into segBuf, the caller's buffer, so a path of up to sixteen segments
+// allocates nothing; a deeper one grows onto the heap. An empty path has no
+// segments.
 func splitPathSegments(path string, segBuf *[16]string) []string {
 	if path == "" {
 		return segBuf[:0]
@@ -548,6 +535,23 @@ func splitPathSegments(path string, segBuf *[16]string) []string {
 	}
 }
 
+// lookup resolves req to a route.
+//
+// Resolution order:
+//
+//  1. Exact-path map (methodIndex.static): fully static routes that no earlier
+//     dynamic route can shadow are found with a single hash of the path.
+//  2. Segment trie (methodIndex.root, router_trie.go): everything else - routes
+//     with :params, trailing wildcards, and static routes that an earlier dynamic
+//     route would shadow - is resolved by walking the request's segments through a
+//     trie. The walk returns the matching route with the lowest registration
+//     index, which is exactly what the ordered scan it replaces returned, so
+//     "first registered wins" is unchanged; only the cost moves from O(routes) to
+//     O(path depth).
+//  3. bucketOther (HEAD, TRACE, CONNECT, extension methods) mixes methods in one
+//     bucket and holds few routes, so it keeps the ordered scan.
+//
+// When params is non-nil it came from the pooled params set and the caller owns it.
 func (r *Router) lookup(req *HTTPRequest) (matched *route, params map[string]string, autoIndex bool) {
 	path := req.Path
 	if len(path) > 0 && path[0] == '/' {

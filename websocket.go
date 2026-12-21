@@ -565,17 +565,6 @@ func (wc *WSConn) buildFrame(opcode byte, payload []byte) []byte {
 	return buildWSFrameEx(opcode, payload, false, wc.client)
 }
 
-// write hands a finished frame to the transport.
-//
-// With MaxBufferedAmount set it also keeps count of what the peer has not taken.
-// A peer that stops reading is otherwise free to make the server hold everything
-// sent to it: gnet queues an unwritable frame in the connection's outbound buffer
-// and nothing bounds that, so one dead or hostile client subscribed to a busy
-// broadcast grows the process until the kernel kills it.
-//
-// The completion callback runs on the connection's event loop right after the
-// write, which is the only place gnet's outbound-buffer size can be read without a
-// race; the figure it leaves behind is what the next send is checked against.
 // rejectSlowConsumer applies policy without waiting for the peer or the socket.
 func (wc *WSConn) rejectSlowConsumer() error {
 	if wc.outboundPolicy == WSOutboundDrop {
@@ -597,6 +586,17 @@ func (wc *WSConn) rejectSlowConsumer() error {
 	return ErrWSSlowConsumer
 }
 
+// write hands a finished frame to the transport.
+//
+// With MaxBufferedAmount set it also keeps count of what the peer has not taken.
+// A peer that stops reading is otherwise free to make the server hold everything
+// sent to it: gnet queues an unwritable frame in the connection's outbound buffer
+// and nothing bounds that, so one dead or hostile client subscribed to a busy
+// broadcast grows the process until the kernel kills it.
+//
+// The completion callback runs on the connection's event loop right after the
+// write, which is the only place gnet's outbound-buffer size can be read without a
+// race; the figure it leaves behind is what the next send is checked against.
 func (wc *WSConn) write(frame []byte) error {
 	limit := wc.maxBuffered
 	inline := wc.state != nil && wc.state.route != nil && wc.state.route.opts.Inline

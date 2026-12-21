@@ -430,15 +430,9 @@ func (s *Breeze) buildMCPTools() ([]mcpTool, error) {
 	return tools, nil
 }
 
-// buildMCPTool derives one tool's schema and argument bindings from the same
-// RouteDoc the OpenAPI generator reads.
-//
-// The schema is flat: path, query, header and body fields all appear as
-// top-level properties. A nested shape would mirror OpenAPI's own layout more
-// closely, but it asks the model to know that an id belongs under "path" and a
-// name under "body" — a distinction about HTTP, not about the task. Flattening
-// removes it, at the cost of requiring names to be unique across groups, which
-// is checked here rather than discovered during a call.
+// mcpHeaderIsSecuritySensitive reports whether a response header is left out of a
+// tool result: one that carries a credential, names the client or the proxy chain,
+// or belongs to the HTTP connection and not to the answer.
 func mcpHeaderIsSecuritySensitive(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "authorization", "proxy-authorization", "cookie", "set-cookie",
@@ -451,6 +445,15 @@ func mcpHeaderIsSecuritySensitive(name string) bool {
 	}
 }
 
+// buildMCPTool derives one tool's schema and argument bindings from the same
+// RouteDoc the OpenAPI generator reads.
+//
+// The schema is flat: path, query, header and body fields all appear as
+// top-level properties. A nested shape would mirror OpenAPI's own layout more
+// closely, but it asks the model to know that an id belongs under "path" and a
+// name under "body" — a distinction about HTTP, not about the task. Flattening
+// removes it, at the cost of requiring names to be unique across groups, which
+// is checked here rather than discovered during a call.
 func buildMCPTool(name, description string, rt *route, doc scalar.RouteDoc) (mcpTool, error) {
 	props := make(map[string]any, 8)
 	required := make([]string, 0, 4)
@@ -890,12 +893,6 @@ func fillPattern(rt *route, params map[string]string) (string, error) {
 	return "/" + strings.Join(parts, "/"), nil
 }
 
-// scalarText renders a JSON value as the text a path segment or query value
-// carries.
-//
-// A JSON string becomes its contents, so "abc" does not travel as "\"abc\"".
-// Everything else keeps its JSON spelling, which is what a number, a boolean
-// and null all look like in a query string anyway.
 // scalarArg is scalarText for a place that can only hold one scalar value (a path
 // segment or a header). A structured value there is a caller mistake worth
 // reporting, not something to turn into an empty string.
@@ -941,6 +938,12 @@ func firstJSONByte(raw json.RawMessage) byte {
 	return 0
 }
 
+// scalarText renders a JSON value as the text a path segment or query value
+// carries.
+//
+// A JSON string becomes its contents, so "abc" does not travel as "\"abc\"".
+// Everything else keeps its JSON spelling, which is what a number, a boolean
+// and null all look like in a query string anyway.
 func scalarText(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {

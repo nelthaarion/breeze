@@ -755,9 +755,6 @@ func (s *Breeze) runInline(c gnetplus.Conn, ctx *Context, mode uint8) {
 	}
 }
 
-// dispatch hands ctx's chain to the worker pool (or a bare goroutine when no
-// pool is configured) and answers with AsyncWrite, which is the only safe way
-// to write to a connection from off its event loop.
 // dispatchState carries everything a worker needs to answer one request and hand
 // the connection back. It lives on connState, so a blocking request reuses the
 // connection's instance instead of allocating the three closures this path used

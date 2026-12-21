@@ -205,21 +205,22 @@ you edit, **`add`** wires in a framework feature that already exists.
 ```bash
 go install github.com/nelthaarion/breeze/v2/cmd/breeze@latest
 
-breeze new myapp                       # minimal REST API
-breeze new myapp --template=views      # + templates, layouts, components
+breeze new myapp                       # or: breeze new myapp --template=views
+cd myapp
 
 breeze generate resource User \
   name:string:required,min=2,max=40 \
-  role:string:required,oneof=admin editor viewer
+  'role:string:required,oneof=admin editor viewer'
 
-breeze add dashboard --allow-writes
 breeze add events --async
+breeze add dashboard                   # connects to the event bus added above
 breeze add --list                      # all 24 features, in wiring order
-
 breeze routes                          # list routes without booting the app
-breeze migrate up | down [n] | status
-breeze makemigration <name>
 ```
+
+Quote the entire `role` field so the shell passes the space-separated `oneof`
+values as one argument. For database projects, see the [migration CLI](./docs/migrate.md#cli)
+for `breeze makemigration` and the project-local runner used by `breeze migrate`.
 
 <details>
 <summary><b>🧪 Every <code>generate</code> subcommand</b></summary>
@@ -547,6 +548,10 @@ sub, _ := fs.Sub(migrationsFS, "migrations")
 runner := migrate.New(db, sub)
 runner.Up(context.Background())
 ```
+
+`breeze makemigration` writes the SQL files without connecting to a database.
+Before running `breeze migrate`, [generate the runner](./docs/migrate.md#cli)
+with `breeze add migrator` and configure its database connection.
 
 ```bash
 breeze makemigration create_users   # writes the .up.sql / .down.sql pair

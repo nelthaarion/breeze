@@ -11,7 +11,6 @@ package breeze
 import (
 	"compress/flate"
 	"fmt"
-	"net"
 	"net/url"
 	"path"
 	"strings"
@@ -284,14 +283,6 @@ func newWSRoute(handler WSHandler, opts WSOptions) *wsRoute {
 
 	r.wantPing, r.wantPong = wsHandlerWants(handler)
 	return r
-}
-
-// wsRemoteIP takes the peer address captured by the socket, never X-Forwarded-For.
-func wsRemoteIP(remote string) string {
-	if host, _, err := net.SplitHostPort(remote); err == nil {
-		return host
-	}
-	return remote
 }
 
 // admit reserves one route and (when configured) one per-IP slot atomically.

@@ -173,16 +173,6 @@ func isContentType(k string) bool {
 	return len(k) == len("Content-Type") && strings.EqualFold(k, "Content-Type")
 }
 
-// statusOrDefault returns the status code already set on ctx.Res, if any,
-// so that calling Status() before a body method (WriteString/JSON/HTML)
-// is not silently discarded. Falls back to def when no status was set yet.
-func (ctx *Context) statusOrDefault(def int) int {
-	if ctx.Res != nil && ctx.Res.Status != 0 {
-		return ctx.Res.Status
-	}
-	return def
-}
-
 // WriteString writes a plain-text body.
 //
 // It returns an error for signature consistency with JSON, not because it can

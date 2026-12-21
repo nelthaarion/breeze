@@ -304,8 +304,6 @@ func warnIfDispatcherUncalled() {
 `)
 }
 
-// suggestFeature offers the closest registered name for a typo, so `add
-// dashbord` points at `dashboard` instead of just listing everything.
 // featureAliases maps names people actually type to the canonical feature.
 //
 // This solves a different problem from the Levenshtein suggestion below. That
@@ -407,6 +405,8 @@ func suggestionCandidates() []featureCandidate {
 	return out
 }
 
+// suggestFeature offers the closest registered name for a typo, so `add
+// dashbord` points at `dashboard` instead of just listing everything.
 func suggestFeature(name string) string {
 	best, bestDist := "", 1<<30
 	for _, c := range suggestionCandidates() {

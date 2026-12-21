@@ -316,7 +316,7 @@ func (v *asymVerifier) nowSeconds() float64 {
 	return float64(v.now().UnixNano()) / 1e9
 }
 
-// Verify verifies token and returns the verified token. It is the middleware's
+// verify verifies token and returns the verified token. It is the middleware's
 // whole decision minus the HTTP; exported through VerifyJWT for non-HTTP callers.
 func (v *asymVerifier) verify(token string) (*VerifiedToken, error) {
 	if len(token) > v.maxTokenBytes {

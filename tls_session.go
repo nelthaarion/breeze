@@ -348,6 +348,14 @@ func (s *tlsSession) flushOut() {
 	s.obuf.Store(int64(s.raw.OutboundBuffered()))
 }
 
+// refreshOutbound re-reads the socket's outbound buffer into obuf, which otherwise
+// holds it as of the last flush (event loop). A WebSocket's buffered-amount sampler
+// calls it so that it follows a backlog down to zero instead of reading, for as long
+// as nothing is written, the figure the buffer had when the last record went out.
+func (s *tlsSession) refreshOutbound() {
+	s.obuf.Store(int64(s.raw.OutboundBuffered()))
+}
+
 // enterData moves a completed handshake into the data phase (event loop).
 func (s *tlsSession) enterData() {
 	s.tr.mu.Lock()

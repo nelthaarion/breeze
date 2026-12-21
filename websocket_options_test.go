@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -363,6 +364,20 @@ func TestAReadingPeerIsNotMistakenForASlowOne(t *testing.T) {
 	srv := newWSTestServer(t, 2, WSOptions{MaxBufferedAmount: 8 << 20}, rec, 0)
 	c := srv.dial(nil)
 	conn := rec.waitConnect(t)
+
+	// Shrink the socket buffers at both ends so that the burst below cannot fit in the
+	// kernel and the surplus waits in gnet's outbound buffer, which is the state this
+	// test is about. With the defaults it depended on the host's TCP memory settings
+	// and on how soon the peer was scheduled: a machine that swallowed the burst never
+	// reached that state, and one that did not left the accounting at the size the
+	// buffer had when the last send returned, long after the peer had read it all.
+	// 64 KiB keeps the kernel's share well under the 2.5 MiB sent and the transfer fast.
+	if tc, ok := c.nc.(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(64 << 10)
+	}
+	if sb, ok := conn.conn.(interface{ SetWriteBuffer(int) error }); ok {
+		_ = sb.SetWriteBuffer(64 << 10)
+	}
 
 	const n = 40
 	chunk := make([]byte, 64<<10)

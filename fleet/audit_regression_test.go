@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nelthaarion/breeze/v2"
 )
@@ -83,6 +84,48 @@ func TestHeartbeatErrorRateIsNotSkewedBySampling(t *testing.T) {
 	}
 	if hb.RPS <= 0 {
 		t.Fatalf("RPS = %v, want > 0", hb.RPS)
+	}
+}
+
+// TestHeartbeatErrorRateDoesNotDependOnTheClock: the error rate is errors over
+// requests, so a window the clock measured as empty still has one. It used to be
+// computed only when time had passed, which on a clock that advances in steps
+// (Windows) reported a failing service as healthy, and the failures were never
+// reported later either, since the counters are advanced on every heartbeat.
+func TestHeartbeatErrorRateDoesNotDependOnTheClock(t *testing.T) {
+	rt := newRecordingTransport()
+	tr := New(TracerConfig{
+		Enabled: true, SampleRate: 0, ServiceName: "svc",
+		AggregatorURL: "http://aggregator", Transport: rt,
+	})
+	defer closeTracer(t, tr)
+
+	run := func(h breeze.HandlerFunc) {
+		ctx := breeze.NewContext(breeze.GET, "/x")
+		ctx.Req = newRequest(breeze.GET, "/x", nil)
+		ctx.SetMiddlewareChain([]breeze.HandlerFunc{Middleware(tr)}, h)
+		_ = ctx.Next()
+	}
+	for i := 0; i < 3; i++ {
+		run(ok)
+	}
+	run(func(ctx *breeze.Context) error { return errors.New("one real failure") })
+
+	// A previous heartbeat later than "now" is a window of no length on every
+	// platform, not only on one whose clock happened not to tick.
+	tr.lastHeartbeatAt = time.Now().Add(time.Hour)
+
+	tr.sendHeartbeat(context.Background())
+	hbs := rt.exportedHeartbeats()
+	if len(hbs) == 0 {
+		t.Fatal("no heartbeat sent")
+	}
+	hb := hbs[len(hbs)-1]
+	if hb.ErrorRate != 0.25 {
+		t.Fatalf("ErrorRate = %v, want 0.25 (1 of 4 requests) although no time was measured", hb.ErrorRate)
+	}
+	if hb.RPS != 0 {
+		t.Fatalf("RPS = %v, want 0: a window of no length has no rate", hb.RPS)
 	}
 }
 

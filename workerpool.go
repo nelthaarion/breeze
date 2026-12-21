@@ -444,7 +444,14 @@ type WorkerPoolMetrics struct {
 }
 
 // Metrics returns a point-in-time snapshot of pool counters.
+//
+// A nil pool reports the zero snapshot: no workers, nothing submitted. Metrics is
+// read by code that holds only the server (the engine options, the diagnostics
+// probe), and a server may be built without a pool.
 func (p *WorkerPool) Metrics() WorkerPoolMetrics {
+	if p == nil {
+		return WorkerPoolMetrics{}
+	}
 	submitted := p.submitted.Load()
 	queued := p.queued.Load()
 	spawned := p.spawned.Load()

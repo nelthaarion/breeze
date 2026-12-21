@@ -11,6 +11,10 @@ package breeze
 
 import (
 	"context"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -78,30 +82,52 @@ func TestServerWithoutAWorkerPoolServesInlineAndBlockingRoutes(t *testing.T) {
 
 	app := New(router, nil)
 	runErr := make(chan error, 1)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := app.Stop(ctx); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+		select {
+		case err := <-runErr:
+			if err != nil {
+				t.Errorf("RunOn returned %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("RunOn did not return after Stop")
+		}
+	})
 	go func() { runErr <- app.RunOn("127.0.0.1", port, false) }()
 	wsWaitForListener(t, port)
 
-	for _, path := range []string{"/inline", "/blocking"} {
-		status, err := httpGetRaw(port, path, 5*time.Second)
-		if err != nil {
-			t.Fatalf("GET %s: %v", path, err)
-		}
-		if status != "HTTP/1.1 200 OK" {
-			t.Fatalf("GET %s: status line %q, want 200", path, status)
-		}
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true},
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := app.Stop(ctx); err != nil {
-		t.Fatalf("Stop: %v", err)
-	}
-	select {
-	case err := <-runErr:
+	t.Cleanup(client.CloseIdleConnections)
+	baseURL := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{path: "/inline", want: "inline"},
+		{path: "/blocking", want: "blocking"},
+	} {
+		response, err := client.Get(baseURL + tc.path)
 		if err != nil {
-			t.Fatalf("RunOn returned %v", err)
+			t.Fatalf("GET %s: %v", tc.path, err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("RunOn did not return after Stop")
+		body, readErr := io.ReadAll(response.Body)
+		closeErr := response.Body.Close()
+		if readErr != nil {
+			t.Fatalf("GET %s: read body: %v", tc.path, readErr)
+		}
+		if closeErr != nil {
+			t.Fatalf("GET %s: close body: %v", tc.path, closeErr)
+		}
+		if response.StatusCode != http.StatusOK || string(body) != tc.want {
+			t.Errorf("GET %s: status %d, body %q; want status 200, body %q",
+				tc.path, response.StatusCode, body, tc.want)
+		}
 	}
 }

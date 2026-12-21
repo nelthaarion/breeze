@@ -288,10 +288,10 @@ func APIKeyMiddleware(opts APIKeyOptions) breeze.HandlerFunc {
 
 func newAPIKeyAuth(opts *APIKeyOptions) (*apiKeyAuth, error) {
 	if opts.Store == nil {
-		return nil, errors.New("Store is required")
+		return nil, errors.New("APIKeyOptions.Store is required")
 	}
 	if len(opts.Pepper) > 0 && len(opts.Pepper) < 32 {
-		return nil, errors.New("Pepper must be at least 32 bytes when set")
+		return nil, errors.New("APIKeyOptions.Pepper must be at least 32 bytes when set")
 	}
 	a := &apiKeyAuth{
 		store:   opts.Store,

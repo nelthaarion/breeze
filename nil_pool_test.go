@@ -15,8 +15,11 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nelthaarion/breeze/v2/diag"
 )
 
 // TestNilWorkerPoolMetricsIsTheZeroSnapshot: a nil pool has no workers and has run
@@ -26,6 +29,13 @@ func TestNilWorkerPoolMetricsIsTheZeroSnapshot(t *testing.T) {
 	var p *WorkerPool
 	if got := p.Metrics(); got != (WorkerPoolMetrics{}) {
 		t.Fatalf("Metrics on a nil pool = %+v, want the zero snapshot", got)
+	}
+}
+
+func TestPoolProbeWithoutWorkersReportsGoroutineDispatch(t *testing.T) {
+	report := New(NewRouter(), nil).poolProbe()
+	if report.Status != diag.StatusOff || !strings.Contains(report.Summary, "goroutine") {
+		t.Fatalf("expected a disabled pool with goroutine dispatch, got %+v", report)
 	}
 }
 

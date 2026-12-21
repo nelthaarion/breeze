@@ -122,11 +122,11 @@ const defaultMaxRequestBody = 8 << 20
 // deprecated breeze.NewWorkerPool(n) also works (it uses OverflowSpawn
 // for backward compatibility).
 //
-// The pool may be nil. A server without one hands blocking routes and WebSocket
-// callbacks to bare goroutines, with nothing bounding how many run at once, and
-// leaves the event-loop count to gnet (one loop, or one per core when Run is
-// asked for multiCore) unless SetEngineConfig names one. That suits a server
-// whose routes are all inline; anything that blocks under load wants a pool.
+// The pool may be nil. In that case, each off-loop HTTP request runs in its own
+// goroutine. WebSocket callbacks still run in order per connection; unless the
+// endpoint uses inline dispatch, a goroutine drains the queue. There is no pool
+// to bound concurrency. Unless SetEngineConfig specifies a loop count, gnet uses
+// one loop, or one per CPU when multiCore is true.
 func New(router *Router, pool *WorkerPool) *Breeze {
 	s := &Breeze{
 		BuiltinEventEngine: &gnetplus.BuiltinEventEngine{},

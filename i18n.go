@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -269,15 +270,18 @@ func findCountArg(args []any) (float64, bool) {
 		if !ok || name != "count" {
 			continue
 		}
-		switch v := args[n+1].(type) {
-		case int:
-			return float64(v), true
-		case int64:
-			return float64(v), true
-		case float64:
-			return v, true
-		case string:
-			if f, err := strconv.ParseFloat(v, 64); err == nil {
+		// Check the underlying kind so a named count behaves like its base
+		// type. The original value, not this comparison value, is printed.
+		v := reflect.ValueOf(args[n+1])
+		switch v.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			return float64(v.Int()), true
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			return float64(v.Uint()), true
+		case reflect.Float32, reflect.Float64:
+			return v.Float(), true
+		case reflect.String:
+			if f, err := strconv.ParseFloat(v.String(), 64); err == nil {
 				return f, true
 			}
 		}

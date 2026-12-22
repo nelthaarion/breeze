@@ -170,6 +170,30 @@ func TestI18n_Pluralization(t *testing.T) {
 	}
 }
 
+func TestI18n_PluralFormsForNumericTypes(t *testing.T) {
+	type stockCount uint32
+	type decimal string
+	bundle := newTestI18n(t, I18nConfig{})
+	for _, tc := range []struct {
+		count any
+		want  string
+	}{
+		{int32(0), "No items"},
+		{uint(1), "1 item"},
+		{stockCount(3), "3 items"},
+		{float32(2.5), "2.5 items"},
+		{^uint64(0), "18446744073709551615 items"},
+		{decimal("1"), "1 item"},
+		{nil, "Items"},
+		{true, "Items"},
+		{"several", "Items"},
+	} {
+		if got := bundle.T("en", "cart.items", "count", tc.count); got != tc.want {
+			t.Errorf("count %T(%v) = %q, want %q", tc.count, tc.count, got, tc.want)
+		}
+	}
+}
+
 func TestI18n_FallbackToDefaultLocale(t *testing.T) {
 	i18n := newTestI18n(t, I18nConfig{Fallback: true})
 	// "only_english" is missing in da — must fall back to the en value.

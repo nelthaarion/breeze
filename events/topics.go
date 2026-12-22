@@ -285,15 +285,17 @@ type ContextPublisher interface {
 
 // PublishVia publishes through b, passing ctx along when b implements
 // [ContextPublisher] and otherwise checking it once before falling back to
-// [Backend.Publish].
+// [Backend.Publish]. A nil ctx is treated as [context.Background] so a
+// [ContextPublisher] can always use it to derive a deadline.
 func PublishVia(ctx context.Context, b Backend, topic string, payload []byte, meta Meta) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if cp, ok := b.(ContextPublisher); ok {
 		return cp.PublishContext(ctx, topic, payload, meta)
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return b.Publish(topic, payload, meta)
 }

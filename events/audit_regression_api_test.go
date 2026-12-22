@@ -158,8 +158,26 @@ func TestAuditPublishViaChecksTheContextForPlainBackends(t *testing.T) {
 	if err := PublishVia(context.Background(), pb, "t", nil, nil); err != nil || pb.published.Load() != 1 {
 		t.Fatalf("live context: err=%v published=%d, want nil and 1", err, pb.published.Load())
 	}
-	if err := PublishVia(nil, pb, "t", nil, nil); err != nil { //nolint:staticcheck // a nil context is tolerated by design
-		t.Fatalf("nil context: %v", err)
+}
+
+func TestAuditPublishViaDefaultsAnAbsentContext(t *testing.T) {
+	// Callers using the zero value of an optional context should get the
+	// same behaviour whether or not the backend implements ContextPublisher.
+	var ctx context.Context
+	pb := &auditPlainBackend{}
+	if err := PublishVia(ctx, pb, "t", nil, nil); err != nil || pb.published.Load() != 1 {
+		t.Fatalf("plain backend: err=%v published=%d, want nil and 1", err, pb.published.Load())
+	}
+
+	cb := &auditCtxBackend{}
+	if err := PublishVia(ctx, cb, "t", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if cb.got == nil || cb.got.Err() != nil || cb.got.Done() != nil {
+		t.Fatalf("ContextPublisher received %v, want a non-cancelable context", cb.got)
+	}
+	if cb.published.Load() != 0 {
+		t.Fatal("PublishVia bypassed PublishContext")
 	}
 }
 

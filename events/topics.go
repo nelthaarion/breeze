@@ -320,9 +320,10 @@ type inMemoryBackend struct {
 // NewInMemoryBackend returns a [Backend] that delivers messages in-process via
 // bus. A nil bus uses [Default].
 //
-// This is the cheapest possible backend: delivery is a function call, with no
-// serialization and no network. It is also the only one that cannot cross a
-// process boundary, which is precisely the trade being made.
+// Delivery is asynchronous, without serialization or a network hop. With
+// [OverflowBlock], use [PublishVia] to bound the wait for space in the
+// worker queue or under [Config.MaxAsync]. A timeout does not retract work
+// already scheduled for earlier subscribers.
 func NewInMemoryBackend(bus *Bus) Backend {
 	if bus == nil {
 		bus = Default

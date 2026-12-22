@@ -486,7 +486,13 @@ events.PublishAsync("orders.created", payload, nil)                  // async
 - `Close` stops every subscription made through that backend, and afterwards `Publish` and `Subscribe` return `events.ErrBackendClosed`. It does not close a bus the caller supplied.
 - `Subscribe` returns `events.ErrEmptyTopic` for an empty topic and `events.ErrNilHandler` for a nil handler. The cancel function it returns is safe to call repeatedly.
 - A handler must copy `Payload` and `Meta` if it keeps them: a network backend may reuse the buffer they came from.
-- A backend that can honour a deadline while publishing implements `events.ContextPublisher`; `events.PublishVia(ctx, backend, ...)` uses it when present, so an exporter's context reaches the wire instead of stopping at the interface.
+- A backend that can honour a deadline while publishing implements `events.ContextPublisher`; `events.PublishVia(ctx, backend, ...)` uses it when present, so an exporter's context reaches the wire instead of stopping at the interface. A nil context is treated as `context.Background()`.
+
+The in-memory backend schedules subscribers asynchronously. With `OverflowBlock`, a publisher
+can still wait for room in the worker queue or under `MaxAsync`. Use `events.PublishVia` with a
+deadline to bound that wait. If it returns `context.Canceled` or `context.DeadlineExceeded`
+during fan-out, earlier subscribers may already have been scheduled. Those deliveries continue;
+retrying the whole message can deliver it to them twice.
 
 A Kafka implementation lives in the nested module `fleet/transport/eventtransport/backends/kafka`. It commits an offset only after the message's handler has returned (at-least-once), reports failures through `Config.OnError`, and takes TLS/SASL through `Config.Dialer` and `Config.Transport`.
 

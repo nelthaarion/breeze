@@ -2,6 +2,7 @@ package breeze
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -144,6 +145,75 @@ func TestWorkerPool_InFlightCountsUnfinishedWork(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestWorkerPool_ShutdownWaitsForSpawnedWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewWorkerPoolWithConfig(WorkerPoolConfig{Workers: 1, QueueSize: 1, Overflow: OverflowSpawn})
+		worker, spawned := make(chan struct{}), make(chan struct{})
+		p.Submit(func() { <-worker })
+		synctest.Wait()
+		p.Submit(func() {})
+		p.Submit(func() { <-spawned })
+		close(worker)
+		synctest.Wait() // only the spawned task is left
+
+		var returned atomic.Int64
+		for range 2 {
+			go func() {
+				p.Shutdown(context.Background())
+				returned.Add(1)
+			}()
+		}
+		synctest.Wait()
+		if returned.Load() != 0 || p.Metrics().InFlight != 1 {
+			t.Errorf("spawned task still held: %d callers returned, metrics = %+v", returned.Load(), p.Metrics())
+		}
+		close(spawned)
+		synctest.Wait()
+		if returned.Load() != 2 || p.Metrics().InFlight != 0 {
+			t.Errorf("after drain: %d callers returned, metrics = %+v", returned.Load(), p.Metrics())
+		}
+	})
+}
+
+// Race admission against shutdown starting at zero outstanding work, the
+// window in which a separate closed check and WaitGroup.Add were unsafe.
+func TestWorkerPool_SubmitRacingShutdown(t *testing.T) {
+	for _, policy := range []OverflowPolicy{OverflowBlock, OverflowReject, OverflowSpawn} {
+		p := NewWorkerPoolWithConfig(WorkerPoolConfig{Workers: 2, QueueSize: 1, Overflow: policy})
+		start := make(chan struct{})
+		var accepted, completed atomic.Int64
+		const senders = 16
+		var ready, submitters sync.WaitGroup
+		ready.Add(senders)
+		for range senders {
+			submitters.Go(func() {
+				ready.Done()
+				<-start
+				err := p.SubmitErr(func() { completed.Add(1) })
+				switch err {
+				case nil:
+					accepted.Add(1)
+				case ErrQueueFull:
+					if policy != OverflowReject {
+						t.Errorf("policy %v returned ErrQueueFull", policy)
+					}
+				case ErrPoolClosed:
+				default:
+					t.Errorf("unexpected submission error: %v", err)
+				}
+			})
+		}
+		ready.Wait()
+		close(start)
+		p.Shutdown(context.Background())
+		atShutdown := completed.Load()
+		submitters.Wait()
+		if got := accepted.Load(); got != atShutdown || p.Metrics().InFlight != 0 {
+			t.Fatalf("policy %v: accepted %d, completed at shutdown %d, metrics = %+v", policy, got, atShutdown, p.Metrics())
+		}
 	}
 }
 

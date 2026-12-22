@@ -430,9 +430,10 @@ func (f failingWriter) Write(p []byte) (int, error) {
 }
 
 func TestLoggingWriteFailuresAreCountedNotFatal(t *testing.T) {
-	cleanupBufferedLogs(t)
 	loggingInstalled.Store(true)
 	before := logWriteFailures.Load()
+	t.Cleanup(func() { logWriteFailures.Store(before) })
+	cleanupBufferedLogs(t)
 
 	// Synchronous: the request must still succeed.
 	mw := LoggingMiddlewareWith(LoggingOptions{Output: failingWriter{}})
@@ -450,19 +451,21 @@ func TestLoggingWriteFailuresAreCountedNotFatal(t *testing.T) {
 		t.Fatal(err)
 	}
 	FlushLogs()
-	if logWriteFailures.Load() < before+2 {
-		t.Fatalf("a panicking writer was not counted: %d", logWriteFailures.Load())
+	FlushLogs() // an empty flush must not retry or count a failed batch again
+	if got := logWriteFailures.Load(); got != before+2 {
+		t.Fatalf("failures = %d, want %d after one error and one panic", got, before+2)
 	}
 
 	rep := loggingProbe()
-	if rep.Status != diag.StatusDegraded || rep.Detail["write_failures"] == nil {
+	if rep.Status != diag.StatusDegraded || rep.Detail["write_failures"] != before+2 {
 		t.Fatalf("the probe should report the failed writes as degraded: %+v", rep)
 	}
 }
 
 func TestLoggingProbeReportsConfiguration(t *testing.T) {
 	LoggingMiddlewareWith(LoggingOptions{Output: io.Discard, Format: LogJSON, Events: events.New(), SkipPaths: []string{"/a", "/b"}})
-	logWriteFailures.Store(0)
+	previous := logWriteFailures.Swap(0)
+	t.Cleanup(func() { logWriteFailures.Store(previous) })
 	rep := loggingProbe()
 	if rep.Status != diag.StatusOK {
 		t.Fatalf("status = %v: %+v", rep.Status, rep)

@@ -420,6 +420,33 @@ func TestLoggingBufferedFlushesOnApplicationStopping(t *testing.T) {
 	}
 }
 
+// Shutdown and an explicit flush can overlap. Both must visit every
+// registered logger, without duplicating a batch or swapping destinations.
+func TestFlushLogsDrainsEachDestinationOnce(t *testing.T) {
+	cleanupBufferedLogs(t)
+	var a, b lockedBuf
+	logOne := func(out *lockedBuf, path string) {
+		t.Helper()
+		mw := LoggingMiddlewareWith(LoggingOptions{Output: out, Buffered: true, FlushInterval: time.Hour})
+		if _, err := serve(mw, breeze.GET, path, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logOne(&a, "/first")
+	logOne(&b, "/second")
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(FlushLogs)
+	}
+	wg.Wait()
+	for path, got := range map[string]string{"/first": a.String(), "/second": b.String()} {
+		if strings.Count(got, "\n") != 1 || !strings.Contains(got, "GET "+path+" -> 200") {
+			t.Errorf("writer for %s received %q, want just its own line", path, got)
+		}
+	}
+}
+
 type failingWriter struct{ panics bool }
 
 func (f failingWriter) Write(p []byte) (int, error) {

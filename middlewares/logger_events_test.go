@@ -309,6 +309,35 @@ func TestLoggingEventsReachAnObserverWithoutListeners(t *testing.T) {
 	}
 }
 
+func TestLoggingKeepsTheResultWhenOutputPanics(t *testing.T) {
+	before := logWriteFailures.Load()
+	t.Cleanup(func() { logWriteFailures.Store(before) })
+	bus := events.New()
+	var finished []events.RequestFinished
+	events.OnBus(bus, events.RequestFinished{}, func(_ *events.Context, e events.RequestFinished) error {
+		finished = append(finished, e)
+		return nil
+	})
+	mw := LoggingMiddlewareWith(LoggingOptions{Output: failingWriter{panics: true}, Events: bus})
+	handlerErr := errors.New("from handler")
+	ctx, err := serve(mw, breeze.GET, "/status", nil, func(c *breeze.Context) error {
+		c.Status(http.StatusAccepted)
+		if err := c.WriteString("queued"); err != nil {
+			return err
+		}
+		return handlerErr
+	})
+	if err != handlerErr || ctx.Res == nil || ctx.Res.Status != http.StatusAccepted || string(ctx.Res.Body) != "queued" {
+		t.Fatalf("lost handler result: err=%v res=%+v", err, ctx.Res)
+	}
+	if len(finished) != 1 || finished[0].Status != http.StatusAccepted || finished[0].BytesWritten != int64(len("queued")) {
+		t.Fatalf("RequestFinished after writer panic: %+v", finished)
+	}
+	if got := logWriteFailures.Load(); got != before+1 {
+		t.Fatalf("write failures = %d, want %d", got, before+1)
+	}
+}
+
 func TestLoggingSurvivesAPanickingListener(t *testing.T) {
 	bus := events.New()
 	events.OnBus(bus, events.RequestFinished{}, func(*events.Context, events.RequestFinished) error {

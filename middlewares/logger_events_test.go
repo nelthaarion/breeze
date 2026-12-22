@@ -383,6 +383,9 @@ func TestLoggingHotPathAllocations(t *testing.T) {
 			if raceEnabled && c.opts.Output != nil && !c.opts.Buffered && c.opts.Output != io.Discard {
 				t.Skip("the synchronous path takes its line buffer from a sync.Pool, which drops items at random under the race detector")
 			}
+			if c.opts.Buffered {
+				cleanupBufferedLogs(t)
+			}
 			before := sink.Load()
 			mw := LoggingMiddlewareWith(c.opts)
 			r := newChainRunner(mw)
@@ -398,6 +401,7 @@ func TestLoggingHotPathAllocations(t *testing.T) {
 }
 
 func TestLoggingBufferedFlushesOnApplicationStopping(t *testing.T) {
+	cleanupBufferedLogs(t)
 	out := &lockedBuf{}
 	// One line fits below the default threshold. With the timer an hour
 	// away, only the shutdown hook should flush it during this test.
@@ -426,6 +430,7 @@ func (f failingWriter) Write(p []byte) (int, error) {
 }
 
 func TestLoggingWriteFailuresAreCountedNotFatal(t *testing.T) {
+	cleanupBufferedLogs(t)
 	loggingInstalled.Store(true)
 	before := logWriteFailures.Load()
 

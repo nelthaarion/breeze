@@ -48,6 +48,9 @@ func (r *benchRun) run(mw breeze.HandlerFunc) {
 }
 
 func benchLogger(b *testing.B, opts LoggingOptions) {
+	if opts.Buffered {
+		cleanupBufferedLogs(b)
+	}
 	var sink atomic.Uint64
 	opts.Output = benchWriter{&sink}
 	mw := LoggingMiddlewareWith(opts)
@@ -61,6 +64,9 @@ func benchLogger(b *testing.B, opts LoggingOptions) {
 }
 
 func benchLoggerParallel(b *testing.B, opts LoggingOptions) {
+	if opts.Buffered {
+		cleanupBufferedLogs(b)
+	}
 	var sink atomic.Uint64
 	opts.Output = benchWriter{&sink}
 	mw := LoggingMiddlewareWith(opts)

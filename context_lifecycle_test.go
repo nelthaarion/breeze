@@ -67,6 +67,39 @@ func TestWorkerPool_SubmitDoesNotBlock(t *testing.T) {
 	})
 }
 
+// A timed-out caller must not have to remember to call Shutdown again.
+// In particular, the blocked producer must drop its reservation even
+// though the running task hasn't released the worker yet.
+func TestWorkerPool_CanceledShutdownStillDrains(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewWorkerPoolWithConfig(WorkerPoolConfig{Workers: 1, QueueSize: 1})
+		release := make(chan struct{})
+		p.Submit(func() { <-release })
+		synctest.Wait()
+		var ran bool
+		p.Submit(func() { ran = true })
+		blocked := make(chan error, 1)
+		go func() {
+			blocked <- p.SubmitErr(func() { t.Error("blocked submit was not canceled") })
+		}()
+		synctest.Wait()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		p.Shutdown(ctx)
+		if err := <-blocked; err != ErrPoolClosed {
+			t.Errorf("blocked SubmitErr = %v, want ErrPoolClosed", err)
+		}
+		close(release)
+		synctest.Wait()
+		if !ran {
+			t.Error("the task already in the queue did not run")
+		}
+		// The bubble would deadlock here if the worker were left waiting
+		// on an open queue. Do not call Shutdown a second time.
+	})
+}
+
 // TestContextNextNoDoubleExecution verifies that Next() cannot execute
 // the same middleware twice.
 func TestContextNextNoDoubleExecution(t *testing.T) {

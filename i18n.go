@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 
 	"github.com/nelthaarion/go-json-plus"
 )
@@ -208,8 +210,12 @@ func (i *I18n) reloadIfDev() {
 }
 
 // T translates key for locale. args are alternating name/value pairs used
-// for %{name} interpolation; a "count" argument additionally selects a
-// plural form from "zero"/"one"/"other" child keys.
+// for %{name} interpolation. Values are inserted literally, not interpreted
+// as more placeholders. Unknown placeholders remain in the output.
+//
+// A "count" argument selects a plural form from "zero"/"one"/"other"
+// child keys. Counts can be integers, floats or numeric strings, including
+// named types. The original value is used for interpolation.
 //
 // Missing keys: DevMode renders "translation missing: <locale>.<key>";
 // otherwise the value falls back to the default locale (when Fallback is
@@ -274,15 +280,18 @@ func findCountArg(args []any) (float64, bool) {
 		if !ok || name != "count" {
 			continue
 		}
-		switch v := args[n+1].(type) {
-		case int:
-			return float64(v), true
-		case int64:
-			return float64(v), true
-		case float64:
-			return v, true
-		case string:
-			if f, err := strconv.ParseFloat(v, 64); err == nil {
+		// Check the underlying kind so a named count behaves like its base
+		// type. The original value, not this comparison value, is printed.
+		v := reflect.ValueOf(args[n+1])
+		switch v.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			return float64(v.Int()), true
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			return float64(v.Uint()), true
+		case reflect.Float32, reflect.Float64:
+			return v.Float(), true
+		case reflect.String:
+			if f, err := strconv.ParseFloat(v.String(), 64); err == nil {
 				return f, true
 			}
 		}
@@ -290,21 +299,60 @@ func findCountArg(args []any) (float64, bool) {
 	return 0, false
 }
 
-// interpolate replaces %{name} placeholders with values from alternating
-// name/value pairs. Placeholders with no matching argument are left as-is
-// so mistakes stay visible instead of silently vanishing.
+// interpolate scans only the translation: an argument containing %{name}
+// is literal text, not another template. Unknown placeholders stay visible.
 func interpolate(s string, args []any) string {
 	if len(args) < 2 || !strings.Contains(s, "%{") {
 		return s
 	}
+
+	// Format each named argument once, even if it occurs more than once.
+	// As before, the first value wins when a name is repeated.
+	values := make(map[string]string, len(args)/2)
 	for n := 0; n+1 < len(args); n += 2 {
 		name, ok := args[n].(string)
 		if !ok {
 			continue
 		}
-		s = strings.ReplaceAll(s, "%{"+name+"}", fmt.Sprint(args[n+1]))
+		if _, exists := values[name]; exists {
+			continue
+		}
+		value, ok := args[n+1].(string)
+		if !ok {
+			value = fmt.Sprint(args[n+1])
+		}
+		values[name] = value
 	}
-	return s
+
+	var out strings.Builder
+	last := 0 // first byte not yet copied to out
+	for pos := 0; pos < len(s); {
+		offset := strings.Index(s[pos:], "%{")
+		if offset < 0 {
+			break
+		}
+		start := pos + offset
+		name, rest, ok := strings.Cut(s[start+2:], "}")
+		if !ok {
+			break
+		}
+		pos = len(s) - len(rest)
+		value, ok := values[name]
+		if !ok {
+			continue
+		}
+		if last == 0 {
+			out.Grow(len(s))
+		}
+		out.WriteString(s[last:start])
+		out.WriteString(value)
+		last = pos
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
+	return out.String()
 }
 
 // humanizeKey converts the last segment of a dotted key into a readable
@@ -314,11 +362,20 @@ func humanizeKey(key string) string {
 	if idx := strings.LastIndexByte(key, '.'); idx >= 0 {
 		seg = key[idx+1:]
 	}
-	seg = strings.NewReplacer("_", " ", "-", " ").Replace(seg)
 	if seg == "" {
 		return key
 	}
-	return strings.ToUpper(seg[:1]) + seg[1:]
+	first := true
+	return strings.Map(func(r rune) rune {
+		if first {
+			first = false
+			r = unicode.ToUpper(r)
+		}
+		if r == '_' || r == '-' {
+			return ' '
+		}
+		return r
+	}, seg)
 }
 
 // Match the middleware's handling of encoding weights: a malformed q

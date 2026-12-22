@@ -94,6 +94,37 @@ func TestTemplateI18n_TranslatesPerRequestLocale(t *testing.T) {
 	}
 }
 
+func TestTemplateI18n_LiteralValuesAndTypedCounts(t *testing.T) {
+	te := newI18nEngine(t)
+	view := `<p>{{t "home.greeting" "name" .Data.Name "count" .Data.Count}}</p>` +
+		`<b>{{t "cart.items" "count" .Data.Count}}</b>`
+	if err := os.WriteFile(filepath.Join(te.viewsDir, "cart.html"), []byte(view), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Render the English template twice. The cached template must still
+	// see the new count; the name must never be interpreted as a token.
+	for _, tc := range []struct {
+		locale string
+		count  uint32
+		want   string
+	}{
+		{"en", 0, "<p>Hello, %{count}!</p><b>No items</b>"},
+		{"da", 0, "<p>Hej, %{count}!</p><b>0 varer</b>"},
+		{"en", 3, "<p>Hello, %{count}!</p><b>3 items</b>"},
+	} {
+		ctx := NewContext(GET, "/cart")
+		ctx.SetLocale(tc.locale)
+		data := map[string]any{"Name": "%{count}", "Count": tc.count}
+		if err := te.RenderView(ctx, "cart", data); err != nil {
+			t.Fatal(err)
+		}
+		if ctx.Res == nil || ctx.Res.Status != 200 || !strings.Contains(string(ctx.Res.Body), tc.want) {
+			t.Errorf("locale %s, count %d: want %q in rendered cart, got %+v", tc.locale, tc.count, tc.want, ctx.Res)
+		}
+	}
+}
+
 func TestTemplateI18n_ComponentsTranslate(t *testing.T) {
 	te := newI18nEngine(t)
 	da := renderForLocale(t, te, "da")

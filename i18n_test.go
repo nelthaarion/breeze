@@ -114,6 +114,39 @@ func TestI18n_InterpolationUnknownPlaceholderKept(t *testing.T) {
 	}
 }
 
+func TestI18n_InterpolationValuesAreLiteral(t *testing.T) {
+	bundle := newTestI18n(t, I18nConfig{})
+	// Text supplied by the caller can itself look like a placeholder. The
+	// order of the arguments should not turn that text into another lookup.
+	for _, args := range [][]any{
+		{"name", "%{count}", "count", 3},
+		{"count", 3, "name", "%{count}"},
+	} {
+		if got := bundle.T("en", "home.greeting", args...); got != "Hello, %{count}!" {
+			t.Errorf("greeting with %v = %q, want literal placeholder text", args, got)
+		}
+	}
+	args := []any{"name", "%{price}", "price", 12}
+	if got := interpolate("%{name}: %{price} (%{name})", args); got != "%{price}: 12 (%{price})" {
+		t.Errorf("adjacent literal and numeric values: %q", got)
+	}
+}
+
+func TestInterpolatePreservesUnmatchedText(t *testing.T) {
+	args := []any{12, "not a key", "name", "Ada", "name", "Grace", "missing"}
+	for _, tc := range []struct{ template, want string }{
+		{"%{name}/%{name}", "Ada/Ada"},
+		{"%{missing} %{name}!", "%{missing} Ada!"},
+		{"%{name} %{unfinished", "Ada %{unfinished"},
+		{"%{12} %{}", "%{12} %{}"},
+		{"no substitutions", "no substitutions"},
+	} {
+		if got := interpolate(tc.template, args); got != tc.want {
+			t.Errorf("interpolate(%q) = %q, want %q", tc.template, got, tc.want)
+		}
+	}
+}
+
 func TestI18n_Pluralization(t *testing.T) {
 	i18n := newTestI18n(t, I18nConfig{})
 
@@ -137,6 +170,30 @@ func TestI18n_Pluralization(t *testing.T) {
 	}
 }
 
+func TestI18n_PluralFormsForNumericTypes(t *testing.T) {
+	type stockCount uint32
+	type decimal string
+	bundle := newTestI18n(t, I18nConfig{})
+	for _, tc := range []struct {
+		count any
+		want  string
+	}{
+		{int32(0), "No items"},
+		{uint(1), "1 item"},
+		{stockCount(3), "3 items"},
+		{float32(2.5), "2.5 items"},
+		{^uint64(0), "18446744073709551615 items"},
+		{decimal("1"), "1 item"},
+		{nil, "Items"},
+		{true, "Items"},
+		{"several", "Items"},
+	} {
+		if got := bundle.T("en", "cart.items", "count", tc.count); got != tc.want {
+			t.Errorf("count %T(%v) = %q, want %q", tc.count, tc.count, got, tc.want)
+		}
+	}
+}
+
 func TestI18n_FallbackToDefaultLocale(t *testing.T) {
 	i18n := newTestI18n(t, I18nConfig{Fallback: true})
 	// "only_english" is missing in da — must fall back to the en value.
@@ -149,6 +206,20 @@ func TestI18n_UnknownLocaleFallsBack(t *testing.T) {
 	i18n := newTestI18n(t, I18nConfig{Fallback: true})
 	if got := i18n.T("fr", "home.title"); got != "Welcome" {
 		t.Errorf(`unknown locale = %q, want "Welcome"`, got)
+	}
+}
+
+func TestI18n_MissingKeyUsesWholeRunes(t *testing.T) {
+	bundle := newTestI18n(t, I18nConfig{})
+	for _, tc := range []struct{ key, want string }{
+		{"checkout.پرداخت_موفق", "پرداخت موفق"},
+		{"checkout.élève-inscrit", "Élève inscrit"},
+		{"cart.🛒_empty", "🛒 empty"},
+		{"checkout.", "checkout."},
+	} {
+		if got := bundle.T("en", tc.key); got != tc.want {
+			t.Errorf("T(%q) = %q, want %q", tc.key, got, tc.want)
+		}
 	}
 }
 
@@ -314,4 +385,35 @@ func TestI18n_Reload(t *testing.T) {
 	if got := i18n.T("en", "home.title"); got != "Hi there" {
 		t.Errorf(`after reload = %q, want "Hi there"`, got)
 	}
+}
+
+func BenchmarkI18nRender(b *testing.B) {
+	for _, tc := range []struct {
+		name, template string
+		args           []any
+	}{
+		{"greeting", "Hello, %{name}!", []any{"name", "Alice"}},
+		{"multiple", "%{name} paid %{price} for %{count} items", []any{"name", "Alice", "price", "$10", "count", 3}},
+		{"unmatched", "Hello, %{name}!", []any{"other", "Alice"}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				interpolate(tc.template, tc.args)
+			}
+		})
+	}
+	b.Run("missing-key", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			humanizeKey("checkout.promo_code")
+		}
+	})
+	b.Run("count", func(b *testing.B) {
+		args := []any{"count", 3}
+		b.ReportAllocs()
+		for b.Loop() {
+			findCountArg(args)
+		}
+	})
 }

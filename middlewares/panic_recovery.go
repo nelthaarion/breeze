@@ -3,7 +3,6 @@ package middleware
 import (
 	"fmt"
 	"io"
-	"os"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -106,13 +105,7 @@ func (rc *recoverer) report(value string, stack []byte) {
 	b = append(b, stack...)
 	b = append(b, '\n')
 
-	w := rc.out
-	if w == nil {
-		w = os.Stdout
-	}
-	if _, err := w.Write(b); err != nil {
-		logWriteFailures.Add(1)
-	}
+	writeLogOutput(rc.out, b)
 }
 
 // publish emits events.RequestPanicked if anything would receive it. A listener's own

@@ -110,6 +110,28 @@ func TestRecoveryPublishesRequestPanicked(t *testing.T) {
 	}
 }
 
+func TestRecoveryKeepsOriginalPanicWhenOutputPanics(t *testing.T) {
+	before := logWriteFailures.Load()
+	t.Cleanup(func() { logWriteFailures.Store(before) })
+	bus := events.New()
+	var panics []events.RequestPanicked
+	events.OnBus(bus, events.RequestPanicked{}, func(_ *events.Context, e events.RequestPanicked) error {
+		panics = append(panics, e)
+		return nil
+	})
+	mw := RecoveryMiddlewareWith(RecoveryOptions{Output: failingWriter{panics: true}, Events: bus})
+	ctx, err := serve(mw, breeze.GET, "/boom", nil, panicker("original"))
+	if err != nil || ctx.Res == nil || ctx.Res.Status != 500 || string(ctx.Res.Body) != "Internal Server Error" {
+		t.Fatalf("lost recovery response: err=%v res=%+v", err, ctx.Res)
+	}
+	if len(panics) != 1 || panics[0].Value != "original" || len(panics[0].Stack) == 0 {
+		t.Fatalf("RequestPanicked after writer panic: %+v", panics)
+	}
+	if got := logWriteFailures.Load(); got != before+1 {
+		t.Fatalf("write failures = %d, want %d", got, before+1)
+	}
+}
+
 func TestRecoverySurvivesAPanickingListener(t *testing.T) {
 	bus := events.New()
 	events.OnBus(bus, events.RequestPanicked{}, func(*events.Context, events.RequestPanicked) error {

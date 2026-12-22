@@ -321,6 +321,24 @@ func humanizeKey(key string) string {
 	return strings.ToUpper(seg[:1]) + seg[1:]
 }
 
+// Match the middleware's handling of encoding weights: a malformed q
+// must not promote an unacceptable range to the default weight of one.
+func languageWeight(params string) float64 {
+	q := 1.0
+	for param := range strings.SplitSeq(params, ";") {
+		key, value, found := strings.Cut(param, "=")
+		if !found || !strings.EqualFold(strings.TrimSpace(key), "q") {
+			continue
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && v >= 0 && v <= 1 {
+			q = v
+		} else {
+			q = 0
+		}
+	}
+	return q
+}
+
 // NegotiateLocale picks the best loaded locale for an Accept-Language
 // header value (RFC 9110 §12.5.4). Exact matches win, then the primary
 // subtag ("en-GB" → "en"); "*" maps to the default locale. Returns "" when
@@ -346,14 +364,7 @@ func (i *I18n) NegotiateLocale(acceptLanguage string) string {
 		q := 1.0
 		if idx := strings.IndexByte(part, ';'); idx >= 0 {
 			tag = strings.TrimSpace(part[:idx])
-			for _, param := range strings.Split(part[idx+1:], ";") {
-				param = strings.TrimSpace(param)
-				if strings.HasPrefix(param, "q=") {
-					if f, err := strconv.ParseFloat(param[2:], 64); err == nil {
-						q = f
-					}
-				}
-			}
+			q = languageWeight(part[idx+1:])
 		}
 		if tag == "" || q <= 0 {
 			continue

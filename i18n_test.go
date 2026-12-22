@@ -214,6 +214,25 @@ func BenchmarkI18nNegotiateLocale(b *testing.B) {
 	}
 }
 
+func TestI18n_LanguageWeights(t *testing.T) {
+	bundle := newTestI18n(t, I18nConfig{})
+	for _, tc := range []struct{ header, want string }{
+		{"en;Q=0.1,da;q=0.8", "da"},
+		{"da; Q = 0 , en;q=0.8", "en"},
+		{"en;q=oops, da;q=0.3", "da"},
+		{"en;q=NaN, da", "da"},
+		{"da;q=+Inf, en;q=0.2", "en"},
+		{"en;q=1.1, da;q=0.6", "da"},
+		{"en;q=, da;q=-1", ""},
+		{"*;Q=0, da;q=0.3", "da"},
+		{"en;q=.5, da;q=0.1", "en"},
+	} {
+		if got := bundle.NegotiateLocale(tc.header); got != tc.want {
+			t.Errorf("NegotiateLocale(%q) = %q, want %q", tc.header, got, tc.want)
+		}
+	}
+}
+
 func TestI18n_FailedReloadKeepsNegotiatedNames(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "zh-Hant.json")

@@ -592,6 +592,30 @@ func BenchmarkZZPoolSubmit(b *testing.B) {
 	b.ReportMetric(float64(m.Spawned)/float64(b.N)*100, "%spawned")
 }
 
+type benchmarkPoolTask struct{}
+
+func (*benchmarkPoolTask) Run() {}
+
+// BenchmarkZZPoolSubmitTask isolates the cost of admission and handoff.
+// Reuse one stateless task and block on a full queue so neither a captured
+// closure nor the goroutine fallback masks allocations on the queued path.
+func BenchmarkZZPoolSubmitTask(b *testing.B) {
+	p := NewWorkerPoolWithConfig(WorkerPoolConfig{Workers: runtime.GOMAXPROCS(0)})
+	defer p.Shutdown(context.Background())
+	task := &benchmarkPoolTask{}
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if err := p.SubmitTask(task); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
+	b.StopTimer()
+}
+
 // BenchmarkZZInlineCall is the floor PoolSubmit is measured against: the same
 // work, called directly on the calling goroutine.
 func BenchmarkZZInlineCall(b *testing.B) {

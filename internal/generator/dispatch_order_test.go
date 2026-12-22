@@ -53,9 +53,9 @@ func resolveSetupNames(fset *token.FileSet, file *ast.File) setupBindings {
 // setupTimeUses finds the package-level variables a setup function reads while it
 // runs, and the ones it assigns.
 //
-// A function literal is skipped, deliberately. Its body does not run at setup time, so
-// a handle read inside one is looked up when the literal is called, by which time every
-// setup function has run. That is the shape of the fix, and the check has to allow it.
+// Skip callbacks saved for later: their handles are looked up when invoked.
+// A literal called directly, however, can read a handle during setup just
+// like a statement in the enclosing function.
 //
 // Two reads are not uses: the left-hand side of an assignment is a write, and a
 // comparison with nil is the guard that makes an early read safe.
@@ -63,6 +63,7 @@ func setupTimeUses(fn *ast.FuncDecl, bindings setupBindings) (uses map[string]to
 	uses = map[string]token.Pos{}
 	assigns = map[string]bool{}
 	skip := map[*ast.Ident]bool{}
+	called := map[*ast.FuncLit]bool{}
 
 	isPackageVar := func(id *ast.Ident) bool {
 		v, ok := bindings.uses[id].(*types.Var)
@@ -71,8 +72,12 @@ func setupTimeUses(fn *ast.FuncDecl, bindings setupBindings) (uses map[string]to
 
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		switch n := node.(type) {
+		case *ast.CallExpr:
+			if lit, ok := ast.Unparen(n.Fun).(*ast.FuncLit); ok {
+				called[lit] = true
+			}
 		case *ast.FuncLit:
-			return false
+			return called[n]
 
 		case *ast.AssignStmt:
 			if n.Tok == token.ASSIGN {
@@ -125,6 +130,8 @@ func setupFleet() {
 	}{
 		{"bound method", `FleetTracer = fleet.New(fleet.TracerConfig{Logger: DashboardCollector.PushLog})`, true},
 		{"callback", `FleetTracer = fleet.New(fleet.TracerConfig{Logger: func(){ DashboardCollector.PushLog() }})`, false},
+		{"immediate call", `func() { FleetTracer = fleet.New(DashboardCollector) }()`, true},
+		{"call with callback", `(func() { FleetTracer = fleet.New(func() { DashboardCollector.PushLog() }) })()`, false},
 		{"guard", `if nil != DashboardCollector { return }; FleetTracer = nil`, false},
 		{"parenthesized guard and write", `if (DashboardCollector) == (nil) { return }; (FleetTracer) = nil`, false},
 		{"shadowed nil", `var nil *dashboard.Collector; _ = DashboardCollector == nil; FleetTracer = fleet.New()`, true},

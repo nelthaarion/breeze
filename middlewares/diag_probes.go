@@ -529,8 +529,8 @@ func loggingProbe() diag.Report {
 
 	if failed := logWriteFailures.Load(); failed > 0 {
 		detail["write_failures"] = failed
-		notes = append(notes, "The log writer returned an error or panicked; the lines in those writes "+
-			"were lost. Check the destination (a full disk, a closed pipe, a rotated file).")
+		notes = append(notes, "The log writer returned an error, wrote an incomplete record or panicked; "+
+			"some output may be missing. Check the destination (a full disk, a closed pipe, a rotated file).")
 		return diag.Degraded(fmt.Sprintf("%s; %d log write(s) failed", summary, failed), detail).WithNotes(notes...)
 	}
 	return diag.OK(summary, detail).WithNotes(notes...)

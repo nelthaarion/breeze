@@ -309,6 +309,34 @@ func TestLoggingEventsReachAnObserverWithoutListeners(t *testing.T) {
 	}
 }
 
+type shortLogWriter struct {
+	calls int
+	err   error
+}
+
+func (w *shortLogWriter) Write(p []byte) (int, error) {
+	w.calls++
+	return len(p) / 2, w.err
+}
+
+func TestLoggingCountsAnIncompleteWriteOnce(t *testing.T) {
+	before := logWriteFailures.Load()
+	t.Cleanup(func() { logWriteFailures.Store(before) })
+	for _, writeErr := range []error{nil, io.ErrShortWrite} {
+		out := &shortLogWriter{err: writeErr}
+		mw := LoggingMiddlewareWith(LoggingOptions{Output: out})
+		prev := logWriteFailures.Load()
+		ctx, err := serve(mw, breeze.GET, "/ok", nil, nil)
+		if err != nil || ctx.Res == nil || ctx.Res.Status != http.StatusOK {
+			t.Fatalf("short writer lost response: err=%v res=%+v", err, ctx.Res)
+		}
+		if out.calls != 1 || logWriteFailures.Load() != prev+1 {
+			t.Errorf("short write with error %v: %d writes and %d failures, want one of each",
+				writeErr, out.calls, logWriteFailures.Load()-prev)
+		}
+	}
+}
+
 func TestLoggingKeepsTheResultWhenOutputPanics(t *testing.T) {
 	before := logWriteFailures.Load()
 	t.Cleanup(func() { logWriteFailures.Store(before) })

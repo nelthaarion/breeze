@@ -315,14 +315,15 @@ func writeLogOutput(w io.Writer, data []byte) {
 			logWriteFailures.Add(1)
 		}
 	}()
-	if _, err := w.Write(data); err != nil {
+	// Do not retry a partial write; a destination may already have
+	// committed part of the line or batch.
+	if n, err := w.Write(data); err != nil || n != len(data) {
 		logWriteFailures.Add(1)
 	}
 }
 
-// logWriteFailures counts lines whose write returned an error or panicked, for the
-// diagnostics report: a logger that fails silently is indistinguishable from one that
-// has nothing to say.
+// logWriteFailures counts failed writes, not lines: one buffered batch
+// and one panic report each reach the destination in a single call.
 var logWriteFailures atomic.Uint64
 
 // loggingFacts is what the diagnostics report says about the configured logger.

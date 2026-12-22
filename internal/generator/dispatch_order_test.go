@@ -77,7 +77,7 @@ func setupTimeUses(fn *ast.FuncDecl, bindings setupBindings) (uses map[string]to
 		case *ast.AssignStmt:
 			if n.Tok == token.ASSIGN {
 				for _, lhs := range n.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && isPackageVar(id) {
+					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && isPackageVar(id) {
 						assigns[id.Name] = true
 						skip[id] = true
 					}
@@ -87,9 +87,9 @@ func setupTimeUses(fn *ast.FuncDecl, bindings setupBindings) (uses map[string]to
 		case *ast.BinaryExpr:
 			if n.Op == token.EQL || n.Op == token.NEQ {
 				for _, pair := range [][2]ast.Expr{{n.X, n.Y}, {n.Y, n.X}} {
-					other, isNil := pair[1].(*ast.Ident)
-					id, isID := pair[0].(*ast.Ident)
-					if isNil && other.Name == "nil" && isID {
+					other, _ := ast.Unparen(pair[1]).(*ast.Ident)
+					_, isNil := bindings.uses[other].(*types.Nil)
+					if id, ok := ast.Unparen(pair[0]).(*ast.Ident); ok && isNil {
 						skip[id] = true
 					}
 				}
@@ -126,6 +126,8 @@ func setupFleet() {
 		{"bound method", `FleetTracer = fleet.New(fleet.TracerConfig{Logger: DashboardCollector.PushLog})`, true},
 		{"callback", `FleetTracer = fleet.New(fleet.TracerConfig{Logger: func(){ DashboardCollector.PushLog() }})`, false},
 		{"guard", `if nil != DashboardCollector { return }; FleetTracer = nil`, false},
+		{"parenthesized guard and write", `if (DashboardCollector) == (nil) { return }; (FleetTracer) = nil`, false},
+		{"shadowed nil", `var nil *dashboard.Collector; _ = DashboardCollector == nil; FleetTracer = fleet.New()`, true},
 		{"local", `DashboardCollector := dashboard.New(); FleetTracer = fleet.New(DashboardCollector)`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

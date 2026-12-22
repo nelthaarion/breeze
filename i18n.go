@@ -62,6 +62,7 @@ type I18nConfig struct {
 type I18n struct {
 	mu       sync.RWMutex
 	locales  map[string]map[string]string // locale → flattened key → value
+	byTag    map[string]string            // lower-case language tag → loaded locale name
 	dir      string
 	def      string
 	fallback bool
@@ -106,6 +107,7 @@ func (i *I18n) Reload() error {
 	}
 
 	locales := make(map[string]map[string]string, len(files))
+	byTag := make(map[string]string, len(files))
 	for _, f := range files {
 		locale := strings.TrimSuffix(filepath.Base(f), ".json")
 
@@ -128,12 +130,16 @@ func (i *I18n) Reload() error {
 		flat := make(map[string]string)
 		flattenLocale("", tree, flat)
 		locales[locale] = flat
+		// Glob sorts the filenames. If they differ only in ASCII case,
+		// the all-lower-case name still wins when present.
+		byTag[strings.ToLower(locale)] = locale
 	}
 
 	i.mu.Lock()
 	i.locales = locales
-	i.mu.Unlock()
+	i.byTag = byTag
 	i.gen.Add(1)
+	i.mu.Unlock()
 	return nil
 }
 
@@ -318,7 +324,8 @@ func humanizeKey(key string) string {
 // NegotiateLocale picks the best loaded locale for an Accept-Language
 // header value (RFC 9110 §12.5.4). Exact matches win, then the primary
 // subtag ("en-GB" → "en"); "*" maps to the default locale. Returns "" when
-// nothing matches.
+// nothing matches. Matching ignores case but the result keeps the spelling
+// of the locale file so it can be passed directly to T and Dict.
 func (i *I18n) NegotiateLocale(acceptLanguage string) string {
 	if acceptLanguage == "" {
 		return ""
@@ -357,17 +364,22 @@ func (i *I18n) NegotiateLocale(acceptLanguage string) string {
 	// Stable sort keeps header order for equal q-values.
 	sort.SliceStable(prefs, func(a, b int) bool { return prefs[a].q > prefs[b].q })
 
+	// Reload replaces this map rather than mutating it. Resolve the whole
+	// header against one snapshot and return names owned by the bundle.
+	i.mu.RLock()
+	byTag := i.byTag
+	i.mu.RUnlock()
 	for _, p := range prefs {
 		if p.tag == "*" {
 			return i.def
 		}
-		if i.HasLocale(p.tag) {
-			return p.tag
+		if locale, ok := byTag[p.tag]; ok {
+			return locale
 		}
 		// Primary subtag: "en-GB" → "en".
 		if idx := strings.IndexByte(p.tag, '-'); idx > 0 {
-			if primary := p.tag[:idx]; i.HasLocale(primary) {
-				return primary
+			if locale, ok := byTag[p.tag[:idx]]; ok {
+				return locale
 			}
 		}
 	}

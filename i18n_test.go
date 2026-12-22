@@ -214,6 +214,26 @@ func BenchmarkI18nNegotiateLocale(b *testing.B) {
 	}
 }
 
+func TestI18n_FailedReloadKeepsNegotiatedNames(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "zh-Hant.json")
+	if err := os.WriteFile(path, []byte(`{"title":"hello"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundle := newTestI18n(t, I18nConfig{Dir: dir})
+	gen := bundle.Generation()
+	if err := os.WriteFile(path, []byte(`{`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := bundle.Reload(); err == nil {
+		t.Fatal("invalid locale file accepted")
+	}
+	locale := bundle.NegotiateLocale("zh-hant")
+	if locale != "zh-Hant" || bundle.Dict(locale)["title"] != "hello" || bundle.Generation() != gen {
+		t.Fatalf("failed reload left locale %q, dictionary %v, generation %d", locale, bundle.Dict(locale), bundle.Generation())
+	}
+}
+
 func TestI18n_MissingDirErrors(t *testing.T) {
 	_, err := NewI18n(I18nConfig{Dir: "/nonexistent/locales", DefaultLocale: "en"})
 	if err == nil {

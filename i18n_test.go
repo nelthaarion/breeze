@@ -9,7 +9,7 @@ import (
 // writeLocaleFiles creates a temp locales dir with an English and a Danish
 // locale file. The Danish file uses the top-level locale wrapper
 // ({"da": {...}}) to verify both formats load.
-func writeLocaleFiles(t *testing.T) string {
+func writeLocaleFiles(t testing.TB) string {
 	t.Helper()
 	dir := t.TempDir()
 
@@ -52,7 +52,7 @@ func writeLocaleFiles(t *testing.T) string {
 	return dir
 }
 
-func newTestI18n(t *testing.T, cfg I18nConfig) *I18n {
+func newTestI18n(t testing.TB, cfg I18nConfig) *I18n {
 	t.Helper()
 	if cfg.Dir == "" {
 		cfg.Dir = writeLocaleFiles(t)
@@ -175,20 +175,42 @@ func TestI18n_NegotiateLocale(t *testing.T) {
 		header string
 		want   string
 	}{
-		{"da", "da"},                     // exact match
-		{"da-DK", "da"},                  // region tag falls back to primary
-		{"fr, da;q=0.8, en;q=0.5", "da"}, // q-value ordering, skip unknown
-		{"en;q=0.5, da;q=0.9", "da"},     // order in header irrelevant
-		{"fr, de", ""},                   // nothing available
-		{"*", "en"},                      // wildcard → default locale
-		{"", ""},                         // empty header
-		{";;;garbage;;q=x", ""},          // malformed input must not panic
-		{"EN", "en"},                     // case-insensitive
+		{"da", "da"},                        // exact match
+		{"da-DK", "da"},                     // region tag falls back to primary
+		{"fr, da;q=0.8, en;q=0.5", "da"},    // q-value ordering, skip unknown
+		{"en;q=0.5, da;q=0.9", "da"},        // order in header irrelevant
+		{"fr, de", ""},                      // nothing available
+		{"*", "en"},                         // wildcard → default locale
+		{"", ""},                            // empty header
+		{";;;garbage;;q=x", ""},             // malformed input must not panic
+		{"da;q=0.8, en;q=0.8", "da"},        // equal weights keep header order
+		{"fr, da-DK;q=0.7, en;q=0.6", "da"}, // best supported range, including primary fallback
+		{"fr, en;q=0, da;q=0", ""},          // no supported positive weight
+		{"da;q=0.7, *;q=0.8", "en"},         // wildcard follows its own weight
+		{"EN", "en"},                        // case-insensitive
 	}
 	for _, c := range cases {
 		if got := i18n.NegotiateLocale(c.header); got != c.want {
 			t.Errorf("NegotiateLocale(%q) = %q, want %q", c.header, got, c.want)
 		}
+	}
+}
+
+// Measure the bundle itself, before the middleware can memoise an answer.
+func BenchmarkI18nNegotiateLocale(b *testing.B) {
+	bundle := newTestI18n(b, I18nConfig{})
+	for _, tc := range []struct{ name, header string }{
+		{"single", "da"},
+		{"regional", "da-DK,da;q=0.9,en-US;q=0.8,en;q=0.7"},
+		{"weighted", "de,fr;q=0.9,en;q=0.3,da;q=0.7"},
+		{"miss", "fr,de;q=0.9,es;q=0.8"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				bundle.NegotiateLocale(tc.header)
+			}
+		})
 	}
 }
 

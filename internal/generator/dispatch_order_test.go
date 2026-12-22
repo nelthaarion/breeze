@@ -93,6 +93,48 @@ func setupTimeUses(fn *ast.FuncDecl, pkg *ast.Scope) (uses map[string]token.Pos,
 	return uses, assigns
 }
 
+// Use unresolved imports just like the scaffold under test. In particular,
+// the original failing method value sits inside an imported composite literal;
+// finding a direct read in a self-contained snippet is not sufficient.
+func TestSetupTimeUses(t *testing.T) {
+	const prefix = `package main
+import "example.com/fleet"
+import "example.com/dashboard"
+var DashboardCollector *dashboard.Collector
+var FleetTracer *fleet.Tracer
+func setupFleet() {
+`
+	for _, tc := range []struct {
+		name           string
+		body           string
+		readsCollector bool
+	}{
+		{"bound method", `FleetTracer = fleet.New(fleet.TracerConfig{Logger: DashboardCollector.PushLog})`, true},
+		{"callback", `FleetTracer = fleet.New(fleet.TracerConfig{Logger: func(){ DashboardCollector.PushLog() }})`, false},
+		{"guard", `if nil != DashboardCollector { return }; FleetTracer = nil`, false},
+		{"local", `DashboardCollector := dashboard.New(); FleetTracer = fleet.New(DashboardCollector)`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "fixture.go", prefix+tc.body+"\n}", parser.DeclarationErrors)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fn := file.Decls[len(file.Decls)-1].(*ast.FuncDecl)
+			reads, writes := setupTimeUses(fn, file.Scope)
+			if _, got := reads["DashboardCollector"]; got != tc.readsCollector {
+				t.Errorf("reads = %v, want collector read = %t", reads, tc.readsCollector)
+			}
+			if len(writes) != 1 || !writes["FleetTracer"] {
+				t.Errorf("writes = %v, want only FleetTracer", writes)
+			}
+			if _, got := reads["FleetTracer"]; got {
+				t.Error("assignment to FleetTracer counted as a read")
+			}
+		})
+	}
+}
+
 // dispatchOrderOf reads the dispatcher's calls, in order.
 func dispatchOrderOf(file *ast.File) []string {
 	var order []string

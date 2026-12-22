@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 
 	"github.com/nelthaarion/go-json-plus"
 )
@@ -308,11 +309,20 @@ func humanizeKey(key string) string {
 	if idx := strings.LastIndexByte(key, '.'); idx >= 0 {
 		seg = key[idx+1:]
 	}
-	seg = strings.NewReplacer("_", " ", "-", " ").Replace(seg)
 	if seg == "" {
 		return key
 	}
-	return strings.ToUpper(seg[:1]) + seg[1:]
+	first := true
+	return strings.Map(func(r rune) rune {
+		if first {
+			first = false
+			r = unicode.ToUpper(r)
+		}
+		if r == '_' || r == '-' {
+			return ' '
+		}
+		return r
+	}, seg)
 }
 
 // NegotiateLocale picks the best loaded locale for an Accept-Language

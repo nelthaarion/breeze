@@ -167,6 +167,20 @@ func TestI18n_UnknownLocaleFallsBack(t *testing.T) {
 	}
 }
 
+func TestI18n_MissingKeyUsesWholeRunes(t *testing.T) {
+	bundle := newTestI18n(t, I18nConfig{})
+	for _, tc := range []struct{ key, want string }{
+		{"checkout.پرداخت_موفق", "پرداخت موفق"},
+		{"checkout.élève-inscrit", "Élève inscrit"},
+		{"cart.🛒_empty", "🛒 empty"},
+		{"checkout.", "checkout."},
+	} {
+		if got := bundle.T("en", tc.key); got != tc.want {
+			t.Errorf("T(%q) = %q, want %q", tc.key, got, tc.want)
+		}
+	}
+}
+
 func TestI18n_MissingKeyDevMode(t *testing.T) {
 	i18n := newTestI18n(t, I18nConfig{DevMode: true})
 	want := "translation missing: en.nope.nothing"

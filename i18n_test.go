@@ -114,6 +114,21 @@ func TestI18n_InterpolationUnknownPlaceholderKept(t *testing.T) {
 	}
 }
 
+func TestInterpolatePreservesUnmatchedText(t *testing.T) {
+	args := []any{12, "not a key", "name", "Ada", "name", "Grace", "missing"}
+	for _, tc := range []struct{ template, want string }{
+		{"%{name}/%{name}", "Ada/Ada"},
+		{"%{missing} %{name}!", "%{missing} Ada!"},
+		{"%{name} %{unfinished", "Ada %{unfinished"},
+		{"%{12} %{}", "%{12} %{}"},
+		{"no substitutions", "no substitutions"},
+	} {
+		if got := interpolate(tc.template, args); got != tc.want {
+			t.Errorf("interpolate(%q) = %q, want %q", tc.template, got, tc.want)
+		}
+	}
+}
+
 func TestI18n_Pluralization(t *testing.T) {
 	i18n := newTestI18n(t, I18nConfig{})
 
@@ -245,4 +260,35 @@ func TestI18n_Reload(t *testing.T) {
 	if got := i18n.T("en", "home.title"); got != "Hi there" {
 		t.Errorf(`after reload = %q, want "Hi there"`, got)
 	}
+}
+
+func BenchmarkI18nRender(b *testing.B) {
+	for _, tc := range []struct {
+		name, template string
+		args           []any
+	}{
+		{"greeting", "Hello, %{name}!", []any{"name", "Alice"}},
+		{"multiple", "%{name} paid %{price} for %{count} items", []any{"name", "Alice", "price", "$10", "count", 3}},
+		{"unmatched", "Hello, %{name}!", []any{"other", "Alice"}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				interpolate(tc.template, tc.args)
+			}
+		})
+	}
+	b.Run("missing-key", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			humanizeKey("checkout.promo_code")
+		}
+	})
+	b.Run("count", func(b *testing.B) {
+		args := []any{"count", 3}
+		b.ReportAllocs()
+		for b.Loop() {
+			findCountArg(args)
+		}
+	})
 }

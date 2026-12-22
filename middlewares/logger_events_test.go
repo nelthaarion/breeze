@@ -360,6 +360,11 @@ type discardWriter struct{ n *atomic.Uint64 }
 func (d discardWriter) Write(p []byte) (int, error) { d.n.Add(uint64(len(p))); return len(p), nil }
 
 func TestLoggingHotPathAllocations(t *testing.T) {
+	// Allow a full stack-sized line per request plus our own warmup and
+	// the AllocsPerRun warmup. Stay below the flush threshold: the logger
+	// preallocates two buffers of twice that size even before the first log.
+	const runs = 2000
+	const threshold = (runs + 3) * lineStack
 	var sink atomic.Uint64
 	cases := []struct {
 		name string
@@ -367,8 +372,8 @@ func TestLoggingHotPathAllocations(t *testing.T) {
 	}{
 		{"sync text", LoggingOptions{Output: discardWriter{&sink}}},
 		{"sync json", LoggingOptions{Output: discardWriter{&sink}, Format: LogJSON}},
-		{"buffered text", LoggingOptions{Output: discardWriter{&sink}, Buffered: true, FlushInterval: time.Hour, BufferSize: 1 << 30}},
-		{"buffered json", LoggingOptions{Output: discardWriter{&sink}, Buffered: true, Format: LogJSON, FlushInterval: time.Hour, BufferSize: 1 << 30}},
+		{"buffered text", LoggingOptions{Output: discardWriter{&sink}, Buffered: true, FlushInterval: time.Hour, BufferSize: threshold}},
+		{"buffered json", LoggingOptions{Output: discardWriter{&sink}, Buffered: true, Format: LogJSON, FlushInterval: time.Hour, BufferSize: threshold}},
 		{"discard", LoggingOptions{Output: io.Discard}},
 		{"events with no audience", LoggingOptions{Output: io.Discard, Events: events.New()}},
 		{"skipped", LoggingOptions{Output: discardWriter{&sink}, SkipPaths: []string{"/api/v1/users/42"}}},
@@ -378,11 +383,15 @@ func TestLoggingHotPathAllocations(t *testing.T) {
 			if raceEnabled && c.opts.Output != nil && !c.opts.Buffered && c.opts.Output != io.Discard {
 				t.Skip("the synchronous path takes its line buffer from a sync.Pool, which drops items at random under the race detector")
 			}
+			before := sink.Load()
 			mw := LoggingMiddlewareWith(c.opts)
 			r := newChainRunner(mw)
 			r.run(mw) // warm the timestamp cache and pools
-			if n := testing.AllocsPerRun(2000, func() { r.run(mw) }); n != 0 {
+			if n := testing.AllocsPerRun(runs, func() { r.run(mw) }); n != 0 {
 				t.Fatalf("%v allocations per request, want 0", n)
+			}
+			if c.opts.Buffered && sink.Load() != before {
+				t.Fatal("buffer flushed during the allocation measurement")
 			}
 		})
 	}
@@ -390,9 +399,9 @@ func TestLoggingHotPathAllocations(t *testing.T) {
 
 func TestLoggingBufferedFlushesOnApplicationStopping(t *testing.T) {
 	out := &lockedBuf{}
-	// An hour-long interval and a huge threshold: nothing but the shutdown hook can
-	// write this line within the test.
-	mw := LoggingMiddlewareWith(LoggingOptions{Output: out, Buffered: true, FlushInterval: time.Hour, BufferSize: 1 << 30})
+	// One line fits below the default threshold. With the timer an hour
+	// away, only the shutdown hook should flush it during this test.
+	mw := LoggingMiddlewareWith(LoggingOptions{Output: out, Buffered: true, FlushInterval: time.Hour})
 	if _, err := serve(mw, breeze.GET, "/last/words", nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +440,7 @@ func TestLoggingWriteFailuresAreCountedNotFatal(t *testing.T) {
 
 	// Buffered with a writer that panics: the background flush must not take the
 	// process down, and the loss must be counted.
-	mw = LoggingMiddlewareWith(LoggingOptions{Output: failingWriter{panics: true}, Buffered: true, FlushInterval: time.Hour, BufferSize: 1 << 30})
+	mw = LoggingMiddlewareWith(LoggingOptions{Output: failingWriter{panics: true}, Buffered: true, FlushInterval: time.Hour})
 	if _, err := serve(mw, breeze.GET, "/y", nil, nil); err != nil {
 		t.Fatal(err)
 	}

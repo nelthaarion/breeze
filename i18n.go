@@ -285,21 +285,60 @@ func findCountArg(args []any) (float64, bool) {
 	return 0, false
 }
 
-// interpolate replaces %{name} placeholders with values from alternating
-// name/value pairs. Placeholders with no matching argument are left as-is
-// so mistakes stay visible instead of silently vanishing.
+// interpolate scans only the translation: an argument containing %{name}
+// is literal text, not another template. Unknown placeholders stay visible.
 func interpolate(s string, args []any) string {
 	if len(args) < 2 || !strings.Contains(s, "%{") {
 		return s
 	}
+
+	// Format each named argument once, even if it occurs more than once.
+	// As before, the first value wins when a name is repeated.
+	values := make(map[string]string, len(args)/2)
 	for n := 0; n+1 < len(args); n += 2 {
 		name, ok := args[n].(string)
 		if !ok {
 			continue
 		}
-		s = strings.ReplaceAll(s, "%{"+name+"}", fmt.Sprint(args[n+1]))
+		if _, exists := values[name]; exists {
+			continue
+		}
+		value, ok := args[n+1].(string)
+		if !ok {
+			value = fmt.Sprint(args[n+1])
+		}
+		values[name] = value
 	}
-	return s
+
+	var out strings.Builder
+	last := 0 // first byte not yet copied to out
+	for pos := 0; pos < len(s); {
+		offset := strings.Index(s[pos:], "%{")
+		if offset < 0 {
+			break
+		}
+		start := pos + offset
+		name, rest, ok := strings.Cut(s[start+2:], "}")
+		if !ok {
+			break
+		}
+		pos = len(s) - len(rest)
+		value, ok := values[name]
+		if !ok {
+			continue
+		}
+		if last == 0 {
+			out.Grow(len(s))
+		}
+		out.WriteString(s[last:start])
+		out.WriteString(value)
+		last = pos
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
+	return out.String()
 }
 
 // humanizeKey converts the last segment of a dotted key into a readable

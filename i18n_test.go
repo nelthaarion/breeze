@@ -114,6 +114,24 @@ func TestI18n_InterpolationUnknownPlaceholderKept(t *testing.T) {
 	}
 }
 
+func TestI18n_InterpolationValuesAreLiteral(t *testing.T) {
+	bundle := newTestI18n(t, I18nConfig{})
+	// Text supplied by the caller can itself look like a placeholder. The
+	// order of the arguments should not turn that text into another lookup.
+	for _, args := range [][]any{
+		{"name", "%{count}", "count", 3},
+		{"count", 3, "name", "%{count}"},
+	} {
+		if got := bundle.T("en", "home.greeting", args...); got != "Hello, %{count}!" {
+			t.Errorf("greeting with %v = %q, want literal placeholder text", args, got)
+		}
+	}
+	args := []any{"name", "%{price}", "price", 12}
+	if got := interpolate("%{name}: %{price} (%{name})", args); got != "%{price}: 12 (%{price})" {
+		t.Errorf("adjacent literal and numeric values: %q", got)
+	}
+}
+
 func TestInterpolatePreservesUnmatchedText(t *testing.T) {
 	args := []any{12, "not a key", "name", "Ada", "name", "Grace", "missing"}
 	for _, tc := range []struct{ template, want string }{

@@ -204,8 +204,12 @@ func (i *I18n) reloadIfDev() {
 }
 
 // T translates key for locale. args are alternating name/value pairs used
-// for %{name} interpolation; a "count" argument additionally selects a
-// plural form from "zero"/"one"/"other" child keys.
+// for %{name} interpolation. Values are inserted literally, not interpreted
+// as more placeholders. Unknown placeholders remain in the output.
+//
+// A "count" argument selects a plural form from "zero"/"one"/"other"
+// child keys. Counts can be integers, floats or numeric strings, including
+// named types. The original value is used for interpolation.
 //
 // Missing keys: DevMode renders "translation missing: <locale>.<key>";
 // otherwise the value falls back to the default locale (when Fallback is

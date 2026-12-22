@@ -780,6 +780,11 @@ router.Use(middleware.LocaleMiddleware(i18n))
 // in a template: {{t "home.greeting" "name" .User.Name}}
 ```
 
+Use `ctx.T("cart.items", "count", n)` in a handler or `{{t "cart.items" "count" .Data.Count}}`
+in a template. Given `{"cart":{"items":{"zero":"Empty", "one":"1 item", "other":"%{count} items"}}}`,
+a `uint32` count of `3` renders `3 items`. The `zero` form is optional. Values are inserted
+literally: a name such as `%{count}` stays a name, even when a count is also supplied.
+
 📄 layouts + reusable components · 🔁 partial re‑renders with no full reload ·
 🌍 per‑locale translation with pluralization · 🔥 hot‑reload in dev mode.
 

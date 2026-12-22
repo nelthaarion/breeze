@@ -114,9 +114,8 @@ type localeResolver struct {
 	varyValue   string   // the same, as one header value
 
 	// memo remembers what Accept-Language values negotiate to. Browsers send the same
-	// header on every request, and negotiating it — splitting, parsing the q-values,
-	// lower-casing, sorting — costs several allocations, so the answer is computed once
-	// per distinct header and reused until the locale files are reloaded.
+	// header on every request. Remembering the result avoids parsing weights
+	// and looking up language ranges again until the locale files are reloaded.
 	memo atomic.Pointer[localeMemo]
 	mu   sync.Mutex // serialises inserts into memo
 }

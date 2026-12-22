@@ -258,6 +258,42 @@ func TestNegotiationMemoFollowsReloads(t *testing.T) {
 	}
 }
 
+func TestLocaleRegionalMatchFollowsReloads(t *testing.T) {
+	bundle, dir := localeFixture(t, "en", "pt")
+	mw := LocaleMiddleware(bundle)
+	header := map[string]string{"accept-language": "PT-br, en;q=0.7"}
+	check := func(want string) {
+		t.Helper()
+		ctx := localeRun(t, mw, header, nil, func(c *breeze.Context) error {
+			return c.WriteString(c.T("hello"))
+		})
+		if got := ctx.GetHeader("Content-Language"); got != want {
+			t.Errorf("Content-Language = %q, want %q", got, want)
+		}
+		if got := string(ctx.Res.Body); got != want {
+			t.Errorf("translated body = %q, want %q", got, want)
+		}
+	}
+
+	check("pt") // only the primary subtag is available
+	regional := filepath.Join(dir, "pt-BR.json")
+	if err := os.WriteFile(regional, []byte(`{"hello":"pt-BR"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := bundle.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	check("pt-BR")
+	check("pt-BR") // same header served by the memo
+	if err := os.Remove(regional); err != nil {
+		t.Fatal(err)
+	}
+	if err := bundle.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	check("pt")
+}
+
 func TestLocaleMiddlewareIsRaceFreeUnderReloads(t *testing.T) {
 	i18n, _ := localeFixture(t, "en", "da")
 	mw := LocaleMiddleware(i18n)

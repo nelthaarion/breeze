@@ -340,9 +340,18 @@ takes `LocaleOptions`: `QueryParam`, `CookieName`, `CookieMaxAge`, `CookieSecure
 
 It sets `Content-Language` unless the handler already did, and `Vary: Accept-Language, Cookie`
 (not for a locale chosen by `?lang=`, which is part of the URL; not when only one locale is
-loaded). Negotiating an `Accept-Language` costs several allocations, so the answer is
-remembered per header value — bounded, and discarded whenever the locale files are reloaded
-(`I18n.Generation`).
+loaded).
+
+For `Accept-Language`, the highest positive weight with a match wins. Ties keep header
+order. A malformed or out-of-range `q` value skips that range. Each tag is matched
+case-insensitively, trying the full tag before its primary language. For example,
+`PT-br, en;q=0.7` selects `pt-BR` when both `pt-BR.json` and `pt.json` are loaded.
+The filename spelling goes to `ctx.Locale()`, `Content-Language` and dictionary lookup.
+Removing the regional file and successfully reloading switches the same header to `pt`.
+
+The middleware remembers answers in a bounded cache per header value. A successful
+reload invalidates the cache (`I18n.Generation`); a failed reload keeps the previous
+translations and matches. Explicit query and cookie choices still use loaded names.
 
 ### `ScalarMiddleware(router, ScalarOptions)`
 

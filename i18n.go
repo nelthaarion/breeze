@@ -62,6 +62,7 @@ type I18nConfig struct {
 type I18n struct {
 	mu       sync.RWMutex
 	locales  map[string]map[string]string // locale → flattened key → value
+	byTag    map[string]string            // lower-case language tag → loaded locale name
 	dir      string
 	def      string
 	fallback bool
@@ -106,6 +107,7 @@ func (i *I18n) Reload() error {
 	}
 
 	locales := make(map[string]map[string]string, len(files))
+	byTag := make(map[string]string, len(files))
 	for _, f := range files {
 		locale := strings.TrimSuffix(filepath.Base(f), ".json")
 
@@ -128,12 +130,16 @@ func (i *I18n) Reload() error {
 		flat := make(map[string]string)
 		flattenLocale("", tree, flat)
 		locales[locale] = flat
+		// Glob sorts the filenames. If they differ only in ASCII case,
+		// the all-lower-case name still wins when present.
+		byTag[strings.ToLower(locale)] = locale
 	}
 
 	i.mu.Lock()
 	i.locales = locales
-	i.mu.Unlock()
+	i.byTag = byTag
 	i.gen.Add(1)
+	i.mu.Unlock()
 	return nil
 }
 
@@ -315,63 +321,78 @@ func humanizeKey(key string) string {
 	return strings.ToUpper(seg[:1]) + seg[1:]
 }
 
+// Match the middleware's handling of encoding weights: a malformed q
+// must not promote an unacceptable range to the default weight of one.
+func languageWeight(params string) float64 {
+	q := 1.0
+	for param := range strings.SplitSeq(params, ";") {
+		key, value, found := strings.Cut(param, "=")
+		if !found || !strings.EqualFold(strings.TrimSpace(key), "q") {
+			continue
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && v >= 0 && v <= 1 {
+			q = v
+		} else {
+			q = 0
+		}
+	}
+	return q
+}
+
 // NegotiateLocale picks the best loaded locale for an Accept-Language
 // header value (RFC 9110 §12.5.4). Exact matches win, then the primary
 // subtag ("en-GB" → "en"); "*" maps to the default locale. Returns "" when
-// nothing matches.
+// nothing matches. Matching ignores case but the result keeps the spelling
+// of the locale file so it can be passed directly to T and Dict.
 func (i *I18n) NegotiateLocale(acceptLanguage string) string {
 	if acceptLanguage == "" {
 		return ""
 	}
 
-	type langQ struct {
-		tag string
-		q   float64
-	}
-	var prefs []langQ
+	// Reload replaces this map rather than mutating it. Resolve the whole
+	// header against one snapshot and return names owned by the bundle.
+	i.mu.RLock()
+	byTag := i.byTag
+	i.mu.RUnlock()
 
-	for _, part := range strings.Split(acceptLanguage, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
+	// The first supported range at the highest weight wins. Keeping the
+	// current winner on ties preserves header order without sorting.
+	var best string
+	var bestQ float64
+	for part := range strings.SplitSeq(acceptLanguage, ",") {
+		tag, params, hasParams := strings.Cut(part, ";")
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
 			continue
 		}
-		tag := part
 		q := 1.0
-		if idx := strings.IndexByte(part, ';'); idx >= 0 {
-			tag = strings.TrimSpace(part[:idx])
-			for _, param := range strings.Split(part[idx+1:], ";") {
-				param = strings.TrimSpace(param)
-				if strings.HasPrefix(param, "q=") {
-					if f, err := strconv.ParseFloat(param[2:], 64); err == nil {
-						q = f
-					}
+		if hasParams {
+			q = languageWeight(params)
+		}
+		if q <= bestQ {
+			continue
+		}
+
+		locale := i.def
+		if tag != "*" {
+			tag = strings.ToLower(tag)
+			locale = byTag[tag]
+			if locale == "" {
+				// Primary subtag: "en-GB" → "en".
+				if idx := strings.IndexByte(tag, '-'); idx > 0 {
+					locale = byTag[tag[:idx]]
 				}
 			}
-		}
-		if tag == "" || q <= 0 {
-			continue
-		}
-		prefs = append(prefs, langQ{tag: strings.ToLower(tag), q: q})
-	}
-
-	// Stable sort keeps header order for equal q-values.
-	sort.SliceStable(prefs, func(a, b int) bool { return prefs[a].q > prefs[b].q })
-
-	for _, p := range prefs {
-		if p.tag == "*" {
-			return i.def
-		}
-		if i.HasLocale(p.tag) {
-			return p.tag
-		}
-		// Primary subtag: "en-GB" → "en".
-		if idx := strings.IndexByte(p.tag, '-'); idx > 0 {
-			if primary := p.tag[:idx]; i.HasLocale(primary) {
-				return primary
+			if locale == "" {
+				continue
 			}
 		}
+		if q == 1 {
+			return locale
+		}
+		best, bestQ = locale, q
 	}
-	return ""
+	return best
 }
 
 // ─── Context integration ──────────────────────────────────────────────────────

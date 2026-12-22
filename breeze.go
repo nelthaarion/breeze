@@ -632,7 +632,7 @@ func (b *inlineBatch) wire() *[]byte {
 
 // flush writes whatever has accumulated and resets the buffer. Conn.Write has
 // finished with the slice by the time it returns, which is what licenses
-// reusing it (see runInline). Safe to call when the batch is empty.
+// reusing it (see runInlineBatchedReuse). Safe to call when the batch is empty.
 func (b *inlineBatch) flush() {
 	if b.buf == nil {
 		return
@@ -649,9 +649,23 @@ func (b *inlineBatch) flush() {
 	}
 }
 
-// runInlineBatchedReuse is runInlineBatched for OnTraffic's reused loopCtx:
-// resets ctx in place on return (and on panic) without round-tripping through
+// runInlineBatchedReuse executes ctx's chain on the calling event-loop goroutine
+// and appends the response to batch, for OnTraffic's reused loopCtx. It resets
+// ctx in place on return (and on panic) instead of round-tripping it through
 // contextPool between pipelined requests.
+//
+// The wire bytes come from a pooled buffer, which is only sound here: gnet's
+// Conn.Write has finished with the slice by the time it returns, either having
+// written it or having copied the remainder into the connection's outbound
+// buffer. AsyncWrite makes no such promise, so the worker path serializes into
+// the connection's own buffer instead.
+//
+// A request that asks for anything other than keep-alive flushes the batch and
+// is written on its own, because withConnectionHeader rewrites a whole wire
+// buffer and must only ever see one response.
+//
+// An error the chain returns resolves to a response here (handleChainError
+// always leaves ctx.Res set) rather than being logged and dropped.
 func (s *Breeze) runInlineBatchedReuse(c gnetplus.Conn, ctx *Context, mode uint8, batch *inlineBatch) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -683,83 +697,6 @@ func (s *Breeze) runInlineBatchedReuse(c gnetplus.Conn, ctx *Context, mode uint8
 	*w = ctx.Res.AppendTo(*w)
 	if len(*w) >= inlineBatchFlushAt {
 		batch.flush()
-	}
-}
-
-// runInlineBatched is runInline for the pipelined hot path: the response is
-// appended to batch instead of being written immediately.
-//
-// A request that asks for anything other than keep-alive flushes the batch and
-// takes the original single-response path, because withConnectionHeader
-// rewrites a whole wire buffer and must only ever see one response.
-func (s *Breeze) runInlineBatched(c gnetplus.Conn, ctx *Context, mode uint8, batch *inlineBatch) {
-	defer releaseContext(ctx)
-	defer func() {
-		if r := recover(); r != nil {
-			fmt.Printf("[Breeze][PANIC] %v\n%s\n", r, debug.Stack())
-			batch.flush() // earlier responses first, then the 500
-			c.Write(resp500)
-		}
-	}()
-
-	if err := ctx.Next(); err != nil {
-		s.handleChainError(ctx, err)
-	}
-	if ctx.Res == nil {
-		return
-	}
-
-	if mode != connModeKeepAlive {
-		batch.flush()
-		bp := acquireWireBuf()
-		*bp = ctx.Res.AppendTo(*bp)
-		*bp = withConnectionHeader(*bp, mode)
-		_, _ = c.Write(*bp)
-		releaseWireBuf(bp)
-		return
-	}
-
-	w := batch.wire()
-	*w = ctx.Res.AppendTo(*w)
-	if len(*w) >= inlineBatchFlushAt {
-		batch.flush()
-	}
-}
-
-// runInline executes ctx's chain on the calling event-loop goroutine and
-// writes the response synchronously.
-//
-// The wire bytes come from a pooled buffer, which is only sound here: gnet's
-// Conn.Write has finished with the slice by the time it returns, either having
-// written it or having copied the remainder into the connection's outbound
-// buffer. AsyncWrite makes no such promise, so the pooled path below uses
-// freshly allocated bytes instead.
-func (s *Breeze) runInline(c gnetplus.Conn, ctx *Context, mode uint8) {
-	// Registered first so it runs last — after the recover below has had its
-	// chance to write a response from ctx.Res.
-	defer releaseContext(ctx)
-	defer func() {
-		if r := recover(); r != nil {
-			fmt.Printf("[Breeze][PANIC] %v\n%s\n", r, debug.Stack())
-			c.Write(resp500)
-		}
-	}()
-
-	if err := ctx.Next(); err != nil {
-		// The error becomes a response here rather than being logged and dropped.
-		// handleChainError always leaves ctx.Res non-nil, so the write below sends
-		// it — which is the whole contract Part 1's error return depends on.
-		s.handleChainError(ctx, err)
-	}
-
-	if ctx.Res != nil {
-		bp := acquireWireBuf()
-		*bp = ctx.Res.AppendTo(*bp)
-		if mode != connModeKeepAlive {
-			*bp = withConnectionHeader(*bp, mode)
-		}
-		_, _ = c.Write(*bp)
-		releaseWireBuf(bp)
 	}
 }
 
@@ -804,7 +741,7 @@ func (d *dispatchState) Run() {
 		}
 	}()
 	if err := ctx.Next(); err != nil {
-		// Same contract as runInline: the error resolves to a response before
+		// Same contract as runInlineBatchedReuse: the error resolves to a response before
 		// the write below, so it cannot be lost on the worker path either.
 		s.handleChainError(ctx, err)
 	}

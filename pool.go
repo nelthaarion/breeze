@@ -6,18 +6,23 @@ import "sync"
 //
 // Pooling strategy:
 //
-//   - *Context: pooled. Acquired in OnTraffic, released after the response is
-//     written — by runInline's deferred cleanup on the inline path, or by the
-//     dispatch closure's on the pooled path. Reset clears all fields including
-//     the lazy store map (required by
+//   - *Context: pooled. OnTraffic acquires one per traffic event and reuses it
+//     for every pipelined request in that event: runInlineBatchedReuse resets
+//     it in place between requests, and it goes back to the pool when the event
+//     ends. A request handed to the worker pool takes the Context with it, and
+//     dispatchState.Run releases it after the response is written. Reset clears
+//     all fields including the lazy store map (required by
 //     TestContextStoreNotRetainedAcrossRequests).
 //
-//   - *HTTPResponse: pooled. Acquired lazily by ensureResponse (called from
-//     WriteString/JSON/HTML/Status/SetHeader). Released via releaseContext,
-//     which checks whether ctx.Res is non-nil and returns it to the pool.
+//   - *HTTPResponse: not pooled on its own. Each Context embeds one (ctx.res),
+//     ensureResponse points ctx.Res at it on first use, and resetContextInPlace
+//     clears it with resetResponse. A handler-supplied *HTTPResponse is detached,
+//     not reused.
 //
-//   - *HTTPRequest: pooled, together with its header map — see requestPool
-//     below for the lifetime argument that makes it safe.
+//   - *HTTPRequest: embedded in Context the same way (ctx.req) on the server
+//     path. parsePooledRequest, which the parser tests and benchmarks use and which
+//     has no Context, takes one from requestPool together with its header map — see requestPool below for the lifetime
+//     argument that makes that safe.
 //
 //   - map[string]string route params: pooled — see paramsPool.
 //
@@ -35,8 +40,10 @@ import "sync"
 //     remainder into the connection's outbound buffer. That is what licenses
 //     wireBufPool on the inline path.
 //   - Conn.AsyncWrite does NOT copy. It hands the slice to the poller and
-//     returns before anything is written, so the pooled dispatch path
-//     serializes into a freshly allocated slice (HTTPResponse.Bytes) instead.
+//     returns before anything is written, so the dispatch path never uses
+//     wireBufPool: it serializes into the connection's own buffer (st.wire),
+//     which no other request can touch until the write's completion callback
+//     clears busy.
 //     An earlier version of this comment claimed AsyncWrite copies into gnet's
 //     out-ring; it does not, and pooling those bytes would have produced
 //     torn responses under load.
@@ -51,12 +58,6 @@ var contextPool = sync.Pool{
 		c.res.bodyBuf = make([]byte, 0, 256)
 		c.wireBuf = make([]byte, 0, 2048)
 		return c
-	},
-}
-
-var responsePool = sync.Pool{
-	New: func() any {
-		return &HTTPResponse{bodyBuf: make([]byte, 0, 256)}
 	},
 }
 
@@ -234,13 +235,6 @@ func releaseParams(m map[string]string) {
 	paramsPool.Put(m)
 }
 
-// acquireResponse returns a *HTTPResponse from the pool. The caller MUST
-// ensure the response is eventually returned via releaseResponse (either
-// directly or via releaseContext).
-func acquireResponse() *HTTPResponse {
-	return responsePool.Get().(*HTTPResponse)
-}
-
 // resetResponse clears r's per-request fields while keeping its reusable
 // bodyBuf and jsonEnc ready for the next response.
 func resetResponse(r *HTTPResponse) {
@@ -259,12 +253,6 @@ func resetResponse(r *HTTPResponse) {
 	} else {
 		r.bodyBuf = r.bodyBuf[:0]
 	}
-}
-
-// releaseResponse resets all fields on r and returns it to the pool.
-func releaseResponse(r *HTTPResponse) {
-	resetResponse(r)
-	responsePool.Put(r)
 }
 
 // ensureResponse returns a *HTTPResponse for ctx, attaching the embedded

@@ -4,9 +4,11 @@ package events
 // invocations.
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -250,4 +252,81 @@ func TestAsyncOverflowDefaultsToSpawn(t *testing.T) {
 	// had picked up the first task by the time the second arrived.
 	waitFor(t, "an overflowing task to be spawned", func() bool { return b.PoolStats().Spawned >= 1 })
 	open()
+}
+
+// An in-memory PublishContext can wait even though delivery is asynchronous:
+// OverflowBlock applies both to the bus-wide cap and to the pool queue.
+func TestPublishViaCancelsBlockedAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cfg    Config
+		queued bool
+	}{
+		{"cap", Config{MaxAsync: 1}, false},
+		{"queue", Config{Async: AsyncWorkerPool, Workers: 1, QueueSize: 1}, true},
+		{"queue after reserving a slot", Config{Async: AsyncWorkerPool, Workers: 1, QueueSize: 1, MaxAsync: 3}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := tc.cfg
+				cfg.AsyncOverflow = OverflowBlock
+				b := newAsyncBus(t, cfg)
+				defer b.Close()
+				backend := NewInMemoryBackend(b)
+				defer backend.Close()
+				release, open := newRelease(t)
+				defer open()
+				var delivered atomic.Int32
+				if _, err := backend.Subscribe("t", func(_ *Context, _ RawMessage) error {
+					delivered.Add(1)
+					<-release
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := backend.Publish("t", nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait() // one listener running, holding the gate
+				if tc.queued {
+					if err := backend.Publish("t", nil, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := b.AsyncStats()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { result <- PublishVia(ctx, backend, "t", nil, nil) }()
+				synctest.Wait()
+				select {
+				case err := <-result:
+					t.Fatalf("publisher did not block: %v", err)
+				default:
+				}
+				cancel()
+				synctest.Wait()
+				select {
+				case err := <-result:
+					if err != context.Canceled {
+						t.Errorf("PublishVia = %v, want context.Canceled", err)
+					}
+				default:
+					t.Error("publisher still blocked after cancellation")
+				}
+				if after := b.AsyncStats(); after != before {
+					t.Errorf("cancellation leaked a slot or counted a drop: before %+v, after %+v", before, after)
+				}
+				open()
+				synctest.Wait()
+				want := int32(1)
+				if tc.queued {
+					want++
+				}
+				if got := delivered.Load(); got != want {
+					t.Errorf("delivered %d times, want only the %d accepted before cancellation", got, want)
+				}
+			})
+		})
+	}
 }

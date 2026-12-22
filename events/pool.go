@@ -72,8 +72,9 @@ func (p *workerPool) run() {
 }
 
 // submit schedules task according to the pool's overflow policy.
-// It reports whether the task will run.
-func (p *workerPool) submit(task func()) bool {
+// It reports whether the task will run. A non-nil stop channel also
+// releases publishers waiting for space under OverflowBlock.
+func (p *workerPool) submit(stop <-chan struct{}, task func()) bool {
 	// The read lock is held across the send so close cannot shut the
 	// channel underneath it. Submitters do not exclude each other; only
 	// close is exclusive.
@@ -91,6 +92,8 @@ func (p *workerPool) submit(task func()) bool {
 			p.queued.Add(1)
 			return true
 		case <-p.done:
+			return false
+		case <-stop:
 			return false
 		}
 

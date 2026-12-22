@@ -26,6 +26,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,37 +34,55 @@ import (
 	"testing"
 )
 
+// Only this generated file is available, not the whole scaffold or its
+// imports. Continue past type errors to resolve references to its own vars;
+// the end-to-end scaffold build checks the types. Keep DeclarationErrors on
+// the parser so duplicate declarations still fail before this pass.
+type setupBindings struct {
+	scope *types.Scope
+	uses  map[*ast.Ident]types.Object
+}
+
+func resolveSetupNames(fset *token.FileSet, file *ast.File) setupBindings {
+	info := &types.Info{Uses: make(map[*ast.Ident]types.Object)}
+	conf := types.Config{Error: func(error) {}}
+	pkg, _ := conf.Check("example.com/dispatch", fset, []*ast.File{file}, info)
+	return setupBindings{scope: pkg.Scope(), uses: info.Uses}
+}
+
 // setupTimeUses finds the package-level variables a setup function reads while it
 // runs, and the ones it assigns.
 //
-// A function literal is skipped, deliberately. Its body does not run at setup time, so
-// a handle read inside one is looked up when the literal is called, by which time every
-// setup function has run. That is the shape of the fix, and the check has to allow it.
+// Skip callbacks saved for later: their handles are looked up when invoked.
+// A literal called directly, however, can read a handle during setup just
+// like a statement in the enclosing function.
 //
 // Two reads are not uses: the left-hand side of an assignment is a write, and a
 // comparison with nil is the guard that makes an early read safe.
-func setupTimeUses(fn *ast.FuncDecl, pkg *ast.Scope) (uses map[string]token.Pos, assigns map[string]bool) {
+func setupTimeUses(fn *ast.FuncDecl, bindings setupBindings) (uses map[string]token.Pos, assigns map[string]bool) {
 	uses = map[string]token.Pos{}
 	assigns = map[string]bool{}
 	skip := map[*ast.Ident]bool{}
+	called := map[*ast.FuncLit]bool{}
 
 	isPackageVar := func(id *ast.Ident) bool {
-		if id.Obj == nil || id.Obj.Kind != ast.Var {
-			return false
-		}
-		// Resolved to the file's scope, not to a local that happens to share the name.
-		return pkg.Lookup(id.Name) == id.Obj
+		v, ok := bindings.uses[id].(*types.Var)
+		return ok && v.Parent() == bindings.scope
 	}
 
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		switch n := node.(type) {
+		case *ast.CallExpr:
+			if lit, ok := ast.Unparen(n.Fun).(*ast.FuncLit); ok {
+				called[lit] = true
+			}
 		case *ast.FuncLit:
-			return false
+			return called[n]
 
 		case *ast.AssignStmt:
 			if n.Tok == token.ASSIGN {
 				for _, lhs := range n.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && isPackageVar(id) {
+					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && isPackageVar(id) {
 						assigns[id.Name] = true
 						skip[id] = true
 					}
@@ -73,9 +92,9 @@ func setupTimeUses(fn *ast.FuncDecl, pkg *ast.Scope) (uses map[string]token.Pos,
 		case *ast.BinaryExpr:
 			if n.Op == token.EQL || n.Op == token.NEQ {
 				for _, pair := range [][2]ast.Expr{{n.X, n.Y}, {n.Y, n.X}} {
-					other, isNil := pair[1].(*ast.Ident)
-					id, isID := pair[0].(*ast.Ident)
-					if isNil && other.Name == "nil" && isID {
+					other, _ := ast.Unparen(pair[1]).(*ast.Ident)
+					_, isNil := bindings.uses[other].(*types.Nil)
+					if id, ok := ast.Unparen(pair[0]).(*ast.Ident); ok && isNil {
 						skip[id] = true
 					}
 				}
@@ -91,6 +110,52 @@ func setupTimeUses(fn *ast.FuncDecl, pkg *ast.Scope) (uses map[string]token.Pos,
 		return true
 	})
 	return uses, assigns
+}
+
+// Use unresolved imports just like the scaffold under test. In particular,
+// the original failing method value sits inside an imported composite literal;
+// finding a direct read in a self-contained snippet is not sufficient.
+func TestSetupTimeUses(t *testing.T) {
+	const prefix = `package main
+import "example.com/fleet"
+import "example.com/dashboard"
+var DashboardCollector *dashboard.Collector
+var FleetTracer *fleet.Tracer
+func setupFleet() {
+`
+	for _, tc := range []struct {
+		name           string
+		body           string
+		readsCollector bool
+	}{
+		{"bound method", `FleetTracer = fleet.New(fleet.TracerConfig{Logger: DashboardCollector.PushLog})`, true},
+		{"callback", `FleetTracer = fleet.New(fleet.TracerConfig{Logger: func(){ DashboardCollector.PushLog() }})`, false},
+		{"immediate call", `func() { FleetTracer = fleet.New(DashboardCollector) }()`, true},
+		{"call with callback", `(func() { FleetTracer = fleet.New(func() { DashboardCollector.PushLog() }) })()`, false},
+		{"guard", `if nil != DashboardCollector { return }; FleetTracer = nil`, false},
+		{"parenthesized guard and write", `if (DashboardCollector) == (nil) { return }; (FleetTracer) = nil`, false},
+		{"shadowed nil", `var nil *dashboard.Collector; _ = DashboardCollector == nil; FleetTracer = fleet.New()`, true},
+		{"local", `DashboardCollector := dashboard.New(); FleetTracer = fleet.New(DashboardCollector)`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "fixture.go", prefix+tc.body+"\n}", parser.DeclarationErrors)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fn := file.Decls[len(file.Decls)-1].(*ast.FuncDecl)
+			reads, writes := setupTimeUses(fn, resolveSetupNames(fset, file))
+			if _, got := reads["DashboardCollector"]; got != tc.readsCollector {
+				t.Errorf("reads = %v, want collector read = %t", reads, tc.readsCollector)
+			}
+			if len(writes) != 1 || !writes["FleetTracer"] {
+				t.Errorf("writes = %v, want only FleetTracer", writes)
+			}
+			if _, got := reads["FleetTracer"]; got {
+				t.Error("assignment to FleetTracer counted as a read")
+			}
+		})
+	}
 }
 
 // dispatchOrderOf reads the dispatcher's calls, in order.
@@ -182,6 +247,7 @@ func TestNoSetupFunctionUsesAHandleAssignedByOneDispatchedAfterIt(t *testing.T) 
 		uses    map[string]token.Pos
 		assigns map[string]bool
 	}
+	bindings := resolveSetupNames(fset, file)
 	byName := map[string]facts{}
 	for _, name := range order {
 		fn, ok := funcs[name]
@@ -189,7 +255,7 @@ func TestNoSetupFunctionUsesAHandleAssignedByOneDispatchedAfterIt(t *testing.T) 
 			t.Errorf("the dispatcher calls %s, which features_generated.go does not define", name)
 			continue
 		}
-		uses, assigns := setupTimeUses(fn, file.Scope)
+		uses, assigns := setupTimeUses(fn, bindings)
 		byName[name] = facts{uses: uses, assigns: assigns}
 	}
 

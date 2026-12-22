@@ -330,3 +330,54 @@ func TestPublishViaCancelsBlockedAdmission(t *testing.T) {
 		})
 	}
 }
+
+// Cancellation during fan-out must keep the work already admitted, but give
+// back the once claim for the listener that could not get a slot.
+func TestPublishViaDeadlineDuringFanout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newAsyncBus(t, Config{MaxAsync: 1, AsyncOverflow: OverflowBlock, Recorder: true})
+		backend := NewInMemoryBackend(b)
+		defer backend.Close()
+		release, open := newRelease(t)
+		defer open()
+		var firstDone bool
+		first := OnceTypeBus[RawMessage](b, func(c *Context, _ RawMessage) error {
+			<-release
+			if err := c.Ctx.Err(); err != nil {
+				t.Errorf("accepted listener inherited the publication timeout: %v", err)
+			}
+			firstDone = true
+			return nil
+		})
+		var received []string
+		second := OnceTypeBus[RawMessage](b, func(_ *Context, msg RawMessage) error {
+			received = append(received, string(msg.Payload))
+			return nil
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := PublishVia(ctx, backend, "t", []byte("initial"), nil); err != context.DeadlineExceeded {
+			t.Fatalf("blocked publish = %v, want context.DeadlineExceeded", err)
+		}
+		if first.Active() || !second.Active() {
+			t.Fatalf("once listeners still active: first=%t second=%t", first.Active(), second.Active())
+		}
+		history := b.RecorderHistory()
+		if len(history) != 1 || history[0].Listeners != 1 || history[0].Err != context.DeadlineExceeded {
+			t.Fatalf("history = %+v, want one admitted listener and a timeout", history)
+		}
+		open()
+		synctest.Wait()
+		if !firstDone {
+			t.Fatal("the first listener did not finish")
+		}
+		if err := backend.Publish("t", []byte("next"), nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if second.Active() || len(received) != 1 || received[0] != "next" {
+			t.Fatalf("second listener active=%t received=%q, want only the next publication", second.Active(), received)
+		}
+	})
+}

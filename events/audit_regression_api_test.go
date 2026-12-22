@@ -158,22 +158,54 @@ func TestAuditPublishViaChecksTheContextForPlainBackends(t *testing.T) {
 	if err := PublishVia(context.Background(), pb, "t", nil, nil); err != nil || pb.published.Load() != 1 {
 		t.Fatalf("live context: err=%v published=%d, want nil and 1", err, pb.published.Load())
 	}
-	if err := PublishVia(nil, pb, "t", nil, nil); err != nil { //nolint:staticcheck // a nil context is tolerated by design
-		t.Fatalf("nil context: %v", err)
+}
+
+func TestAuditPublishViaDefaultsAnAbsentContext(t *testing.T) {
+	// Callers using the zero value of an optional context should get the
+	// same behaviour whether or not the backend implements ContextPublisher.
+	var ctx context.Context
+	pb := &auditPlainBackend{}
+	if err := PublishVia(ctx, pb, "t", nil, nil); err != nil || pb.published.Load() != 1 {
+		t.Fatalf("plain backend: err=%v published=%d, want nil and 1", err, pb.published.Load())
 	}
 
-	// The in-memory backend honours it too.
-	bus := New(quiet())
-	defer bus.Close()
-	be := NewInMemoryBackend(bus)
-	var got atomic.Int64
-	if _, err := be.Subscribe("t", func(*Context, RawMessage) error { got.Add(1); return nil }); err != nil {
+	cb := &auditCtxBackend{}
+	if err := PublishVia(ctx, cb, "t", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := PublishVia(cancelled, be, "t", nil, nil); !errors.Is(err, context.Canceled) {
+	if cb.got == nil || cb.got.Err() != nil || cb.got.Done() != nil {
+		t.Fatalf("ContextPublisher received %v, want a non-cancelable context", cb.got)
+	}
+	if cb.published.Load() != 0 {
+		t.Fatal("PublishVia bypassed PublishContext")
+	}
+}
+
+func TestAuditPublishViaSkipsCancelledInMemoryDelivery(t *testing.T) {
+	// A read immediately after an asynchronous publish can miss a listener
+	// that is merely late. Use a pool so Close drains all accepted messages.
+	bus := New(Config{Async: AsyncWorkerPool, Workers: 1, DisableDiagnostics: true})
+	defer bus.Close()
+	be := NewInMemoryBackend(bus)
+	defer be.Close()
+	var delivered []string
+	if _, err := be.Subscribe("t", func(_ *Context, msg RawMessage) error {
+		delivered = append(delivered, string(msg.Payload))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := PublishVia(cancelled, be, "t", []byte("cancelled"), nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("in-memory: err=%v, want context.Canceled", err)
 	}
-	if got.Load() != 0 {
-		t.Fatal("the in-memory backend delivered a message published under a cancelled context")
+	if err := PublishVia(context.Background(), be, "t", []byte("live"), nil); err != nil {
+		t.Fatal(err)
+	}
+	bus.Close()
+	if len(delivered) != 1 || delivered[0] != "live" {
+		t.Fatalf("delivered %q, want only the live message", delivered)
 	}
 }

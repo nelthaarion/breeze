@@ -4,9 +4,11 @@ package events
 // invocations.
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -250,4 +252,132 @@ func TestAsyncOverflowDefaultsToSpawn(t *testing.T) {
 	// had picked up the first task by the time the second arrived.
 	waitFor(t, "an overflowing task to be spawned", func() bool { return b.PoolStats().Spawned >= 1 })
 	open()
+}
+
+// An in-memory PublishContext can wait even though delivery is asynchronous:
+// OverflowBlock applies both to the bus-wide cap and to the pool queue.
+func TestPublishViaCancelsBlockedAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cfg    Config
+		queued bool
+	}{
+		{"cap", Config{MaxAsync: 1}, false},
+		{"queue", Config{Async: AsyncWorkerPool, Workers: 1, QueueSize: 1}, true},
+		{"queue after reserving a slot", Config{Async: AsyncWorkerPool, Workers: 1, QueueSize: 1, MaxAsync: 3}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := tc.cfg
+				cfg.AsyncOverflow = OverflowBlock
+				b := newAsyncBus(t, cfg)
+				defer b.Close()
+				backend := NewInMemoryBackend(b)
+				defer backend.Close()
+				release, open := newRelease(t)
+				defer open()
+				var delivered atomic.Int32
+				if _, err := backend.Subscribe("t", func(_ *Context, _ RawMessage) error {
+					delivered.Add(1)
+					<-release
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := backend.Publish("t", nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait() // one listener running, holding the gate
+				if tc.queued {
+					if err := backend.Publish("t", nil, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := b.AsyncStats()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { result <- PublishVia(ctx, backend, "t", nil, nil) }()
+				synctest.Wait()
+				select {
+				case err := <-result:
+					t.Fatalf("publisher did not block: %v", err)
+				default:
+				}
+				cancel()
+				synctest.Wait()
+				select {
+				case err := <-result:
+					if err != context.Canceled {
+						t.Errorf("PublishVia = %v, want context.Canceled", err)
+					}
+				default:
+					t.Error("publisher still blocked after cancellation")
+				}
+				if after := b.AsyncStats(); after != before {
+					t.Errorf("cancellation leaked a slot or counted a drop: before %+v, after %+v", before, after)
+				}
+				open()
+				synctest.Wait()
+				want := int32(1)
+				if tc.queued {
+					want++
+				}
+				if got := delivered.Load(); got != want {
+					t.Errorf("delivered %d times, want only the %d accepted before cancellation", got, want)
+				}
+			})
+		})
+	}
+}
+
+// Cancellation during fan-out must keep the work already admitted, but give
+// back the once claim for the listener that could not get a slot.
+func TestPublishViaDeadlineDuringFanout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newAsyncBus(t, Config{MaxAsync: 1, AsyncOverflow: OverflowBlock, Recorder: true})
+		backend := NewInMemoryBackend(b)
+		defer backend.Close()
+		release, open := newRelease(t)
+		defer open()
+		var firstDone bool
+		first := OnceTypeBus[RawMessage](b, func(c *Context, _ RawMessage) error {
+			<-release
+			if err := c.Ctx.Err(); err != nil {
+				t.Errorf("accepted listener inherited the publication timeout: %v", err)
+			}
+			firstDone = true
+			return nil
+		})
+		var received []string
+		second := OnceTypeBus[RawMessage](b, func(_ *Context, msg RawMessage) error {
+			received = append(received, string(msg.Payload))
+			return nil
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := PublishVia(ctx, backend, "t", []byte("initial"), nil); err != context.DeadlineExceeded {
+			t.Fatalf("blocked publish = %v, want context.DeadlineExceeded", err)
+		}
+		if first.Active() || !second.Active() {
+			t.Fatalf("once listeners still active: first=%t second=%t", first.Active(), second.Active())
+		}
+		history := b.RecorderHistory()
+		if len(history) != 1 || history[0].Listeners != 1 || history[0].Err != context.DeadlineExceeded {
+			t.Fatalf("history = %+v, want one admitted listener and a timeout", history)
+		}
+		open()
+		synctest.Wait()
+		if !firstDone {
+			t.Fatal("the first listener did not finish")
+		}
+		if err := backend.Publish("t", []byte("next"), nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if second.Active() || len(received) != 1 || received[0] != "next" {
+			t.Fatalf("second listener active=%t received=%q, want only the next publication", second.Active(), received)
+		}
+	})
 }

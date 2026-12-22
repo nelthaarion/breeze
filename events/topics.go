@@ -193,6 +193,10 @@ func PublishAsync(topic string, payload []byte, meta Meta) error {
 // otherwise mutate a message already in flight. That class of bug is silent and
 // data-dependent, so the copy is not optional.
 func PublishAsyncBus(b *Bus, topic string, payload []byte, meta Meta) error {
+	return publishAsyncBus(context.Background(), b, topic, payload, meta)
+}
+
+func publishAsyncBus(ctx context.Context, b *Bus, topic string, payload []byte, meta Meta) error {
 	if topic == "" {
 		return ErrEmptyTopic
 	}
@@ -213,7 +217,8 @@ func PublishAsyncBus(b *Bus, topic string, payload []byte, meta Meta) error {
 		buf = make([]byte, len(payload))
 		copy(buf, payload)
 	}
-	return EmitAsyncBus(b, RawMessage{Topic: topic, Payload: buf, Meta: meta.Clone()})
+	msg := RawMessage{Topic: topic, Payload: buf, Meta: meta.Clone()}
+	return emitAsync(b, msg, asyncOptions{publishCtx: ctx})
 }
 
 // Subscribe registers fn for topic on the default bus.
@@ -285,15 +290,17 @@ type ContextPublisher interface {
 
 // PublishVia publishes through b, passing ctx along when b implements
 // [ContextPublisher] and otherwise checking it once before falling back to
-// [Backend.Publish].
+// [Backend.Publish]. A nil ctx is treated as [context.Background] so a
+// [ContextPublisher] can always use it to derive a deadline.
 func PublishVia(ctx context.Context, b Backend, topic string, payload []byte, meta Meta) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if cp, ok := b.(ContextPublisher); ok {
 		return cp.PublishContext(ctx, topic, payload, meta)
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return b.Publish(topic, payload, meta)
 }
@@ -313,9 +320,10 @@ type inMemoryBackend struct {
 // NewInMemoryBackend returns a [Backend] that delivers messages in-process via
 // bus. A nil bus uses [Default].
 //
-// This is the cheapest possible backend: delivery is a function call, with no
-// serialization and no network. It is also the only one that cannot cross a
-// process boundary, which is precisely the trade being made.
+// Delivery is asynchronous, without serialization or a network hop. With
+// [OverflowBlock], use [PublishVia] to bound the wait for space in the
+// worker queue or under [Config.MaxAsync]. A timeout does not retract work
+// already scheduled for earlier subscribers.
 func NewInMemoryBackend(bus *Bus) Backend {
 	if bus == nil {
 		bus = Default
@@ -323,27 +331,25 @@ func NewInMemoryBackend(bus *Bus) Backend {
 	return &inMemoryBackend{bus: bus}
 }
 
-// Publish delivers asynchronously, so that a slow subscriber cannot block the
-// publisher. This is what makes the in-process backend behave like a network
-// one from the caller's point of view, and it means the payload is copied — see
-// [PublishAsyncBus].
+// Publish copies the payload and metadata and schedules delivery on the bus.
+// With [OverflowBlock] it may wait for capacity, not for delivery itself.
 func (m *inMemoryBackend) Publish(topic string, payload []byte, meta Meta) error {
-	if m.closed.Load() {
-		return ErrBackendClosed
-	}
-	return PublishAsyncBus(m.bus, topic, payload, meta)
+	return m.PublishContext(context.Background(), topic, payload, meta)
 }
 
-// PublishContext implements [ContextPublisher]. Delivery is a function call
-// that never blocks the publisher, so there is nothing to interrupt: the
-// context only decides whether to publish at all.
+// PublishContext implements [ContextPublisher]. Cancellation interrupts a
+// wait for a queue slot or [Config.MaxAsync] capacity. Listeners already
+// scheduled still run, independently of the publisher's context.
 func (m *inMemoryBackend) PublishContext(ctx context.Context, topic string, payload []byte, meta Meta) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
-	return m.Publish(topic, payload, meta)
+	if m.closed.Load() {
+		return ErrBackendClosed
+	}
+	return publishAsyncBus(ctx, m.bus, topic, payload, meta)
 }
 
 func (m *inMemoryBackend) Subscribe(topic string, fn MessageHandler) (func(), error) {

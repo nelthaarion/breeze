@@ -384,12 +384,12 @@ func (b *Bus) finish(e *entry, ctx *Context, d time.Duration, start time.Time, r
 // Scheduling follows [Config.Async]: one goroutine per listener, or a
 // bounded worker pool.
 func EmitAsyncBus[T any](b *Bus, event T) error {
-	return emitAsync(b, context.Background(), event, nil)
+	return emitAsync(b, event, asyncOptions{})
 }
 
 // EmitAsyncCtxBus is [EmitAsyncBus] with a caller-supplied context.
 func EmitAsyncCtxBus[T any](b *Bus, ctx context.Context, event T) error {
-	return emitAsync(b, ctx, event, nil)
+	return emitAsync(b, event, asyncOptions{listenerCtx: ctx})
 }
 
 // EmitAsyncWaitBus dispatches asynchronously and waits for every listener
@@ -401,16 +401,25 @@ func EmitAsyncCtxBus[T any](b *Bus, ctx context.Context, event T) error {
 // error covers only the emit.
 func EmitAsyncWaitBus[T any](b *Bus, event T) error {
 	var wg sync.WaitGroup
-	err := emitAsync(b, context.Background(), event, &wg)
+	err := emitAsync(b, event, asyncOptions{wait: &wg})
 	wg.Wait()
 	return err
+}
+
+// The context exposed to listeners and the lifetime of a publisher's wait
+// are distinct. In particular, a broker caller is free to cancel its export
+// timeout after PublishContext returns without canceling accepted work.
+type asyncOptions struct {
+	listenerCtx context.Context // EmitAsyncCtxBus
+	publishCtx  context.Context // in-memory PublishContext, admission only
+	wait        *sync.WaitGroup // EmitAsyncWaitBus
 }
 
 // emitAsync is the asynchronous dispatch implementation.
 //
 // The Context is marked non-poolable: listeners outlive this function, so
 // there is no point at which it could be safely recycled.
-func emitAsync[T any](b *Bus, stdctx context.Context, event T, wg *sync.WaitGroup) error {
+func emitAsync[T any](b *Bus, event T, opts asyncOptions) error {
 	if b.closed.Load() {
 		return ErrBusClosed
 	}
@@ -425,7 +434,7 @@ func emitAsync[T any](b *Bus, stdctx context.Context, event T, wg *sync.WaitGrou
 		return nil
 	}
 
-	ctx := newContext(b, e.displayName(), stdctx)
+	ctx := newContext(b, e.displayName(), opts.listenerCtx)
 	ctx.pooled = false
 	start := ctx.Time
 
@@ -443,6 +452,12 @@ func emitAsync[T any](b *Bus, stdctx context.Context, event T, wg *sync.WaitGrou
 		})
 	}
 
+	var stop <-chan struct{}
+	if opts.publishCtx != nil && b.cfg.AsyncOverflow == OverflowBlock {
+		stop = opts.publishCtx.Done()
+	}
+	wg := opts.wait // listener closures need not retain the publisher's context
+	var scheduleErr error
 	scheduled := 0
 	var spent []uint64 // once-listeners this emit claimed and scheduled: removed below
 	for _, l := range snap {
@@ -474,8 +489,8 @@ func emitAsync[T any](b *Bus, stdctx context.Context, event T, wg *sync.WaitGrou
 			wg.Add(1)
 		}
 
-		if !b.schedule(task) {
-			// Rejected by the pool: undo the bookkeeping so the
+		if !b.schedule(stop, task) {
+			// Rejected or canceled: undo the bookkeeping so the
 			// WaitGroup balances and a spent once-listener can fire
 			// again on a later emit.
 			if wg != nil {
@@ -483,6 +498,11 @@ func emitAsync[T any](b *Bus, stdctx context.Context, event T, wg *sync.WaitGrou
 			}
 			if lst.once {
 				lst.fired.Store(false)
+			}
+			if stop != nil {
+				if scheduleErr = opts.publishCtx.Err(); scheduleErr != nil {
+					break
+				}
 			}
 			continue
 		}
@@ -498,8 +518,8 @@ func emitAsync[T any](b *Bus, stdctx context.Context, event T, wg *sync.WaitGrou
 
 	// Duration here measures scheduling, not execution; the Record's
 	// Async flag tells consumers how to read it.
-	b.finish(e, ctx, time.Since(start), start, scheduled, ctx.Cancelled(), nil, payloadFor(b, event, obsPayload), true, obs, obsPayload)
-	return nil
+	b.finish(e, ctx, time.Since(start), start, scheduled, ctx.Cancelled(), scheduleErr, payloadFor(b, event, obsPayload), true, obs, obsPayload)
+	return scheduleErr
 }
 
 // asyncFilterAccepts evaluates l's filter on the emitting goroutine.
@@ -542,12 +562,12 @@ func (b *Bus) reportPanic(e *entry, event, listener string, r any) *PanicError {
 
 // schedule runs task according to the configured async mode. It reports
 // whether the task was accepted.
-func (b *Bus) schedule(task func()) bool {
+func (b *Bus) schedule(stop <-chan struct{}, task func()) bool {
 	// Config.MaxAsync: the slot is held from here until the task has finished, so
 	// queued work counts as well as running work. It is taken before the pool or a
 	// goroutine is involved, which is what makes the cap hard.
 	if b.asyncSlots != nil {
-		if !b.takeAsyncSlot() {
+		if !b.takeAsyncSlot(stop) {
 			return false
 		}
 		inner := task
@@ -555,24 +575,24 @@ func (b *Bus) schedule(task func()) bool {
 			defer func() { <-b.asyncSlots }()
 			inner()
 		}
-		if !b.dispatchTask(task) {
+		if !b.dispatchTask(stop, task) {
 			<-b.asyncSlots // the wrapped task will never run to give it back
 			return false
 		}
 		return true
 	}
-	return b.dispatchTask(task)
+	return b.dispatchTask(stop, task)
 }
 
 // dispatchTask hands task to the pool or to a goroutine of its own, according to
 // the configured async mode.
-func (b *Bus) dispatchTask(task func()) bool {
+func (b *Bus) dispatchTask(stop <-chan struct{}, task func()) bool {
 	if b.cfg.Async == AsyncWorkerPool {
 		p := b.workers()
 		if p == nil { // bus closed: refuse rather than start a pool nobody will stop
 			return false
 		}
-		return p.submit(task)
+		return p.submit(stop, task)
 	}
 	go task()
 	return true
@@ -580,8 +600,9 @@ func (b *Bus) dispatchTask(task func()) bool {
 
 // takeAsyncSlot takes one of the Config.MaxAsync slots, or refuses according to
 // Config.AsyncOverflow: OverflowBlock waits for one (and gives up if the bus is
-// closed), anything else drops the invocation and counts it.
-func (b *Bus) takeAsyncSlot() bool {
+// closed or the publisher stops waiting), anything else drops the invocation
+// and counts it.
+func (b *Bus) takeAsyncSlot(stop <-chan struct{}) bool {
 	select {
 	case b.asyncSlots <- struct{}{}:
 		return true
@@ -592,6 +613,8 @@ func (b *Bus) takeAsyncSlot() bool {
 		case b.asyncSlots <- struct{}{}:
 			return true
 		case <-b.closing:
+			return false
+		case <-stop:
 			return false
 		}
 	}

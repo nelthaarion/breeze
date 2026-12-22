@@ -207,7 +207,7 @@ func TestAuditNoPoolIsStartedAfterClose(t *testing.T) {
 	b.Close()
 
 	before := runtime.NumGoroutine()
-	if b.schedule(func() {}) {
+	if b.schedule(nil, func() {}) {
 		t.Fatal("schedule accepted a task on a closed bus")
 	}
 	time.Sleep(20 * time.Millisecond)

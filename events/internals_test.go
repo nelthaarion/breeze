@@ -36,7 +36,7 @@ func TestPoolOverflowDrop(t *testing.T) {
 	occupied := make(chan struct{})
 
 	// Occupy the single worker.
-	if !p.submit(func() {
+	if !p.submit(nil, func() {
 		close(occupied)
 		<-release
 	}) {
@@ -45,12 +45,12 @@ func TestPoolOverflowDrop(t *testing.T) {
 	<-occupied
 
 	// Fill the queue slot.
-	if !p.submit(func() {}) {
+	if !p.submit(nil, func() {}) {
 		t.Fatal("second submit rejected while queue had room")
 	}
 
 	// This one must be dropped: worker busy, queue full.
-	if p.submit(func() { t.Error("dropped task ran") }) {
+	if p.submit(nil, func() { t.Error("dropped task ran") }) {
 		t.Fatal("third submit accepted, want dropped")
 	}
 	if got := p.stats().Dropped; got != 1 {
@@ -69,15 +69,15 @@ func TestPoolOverflowSpawn(t *testing.T) {
 	release := make(chan struct{})
 	occupied := make(chan struct{})
 
-	p.submit(func() {
+	p.submit(nil, func() {
 		close(occupied)
 		<-release
 	})
 	<-occupied
-	p.submit(func() {}) // fills queue
+	p.submit(nil, func() {}) // fills queue
 
 	spawned := make(chan struct{})
-	if !p.submit(func() { close(spawned) }) {
+	if !p.submit(nil, func() { close(spawned) }) {
 		t.Fatal("spawn submit reported failure")
 	}
 	select {
@@ -98,20 +98,20 @@ func TestPoolCloseWaitsForOverflow(t *testing.T) {
 	p := newWorkerPool(1, 1, OverflowSpawn)
 	workerRelease := make(chan struct{})
 	workerStarted := make(chan struct{})
-	if !p.submit(func() {
+	if !p.submit(nil, func() {
 		close(workerStarted)
 		<-workerRelease
 	}) {
 		t.Fatal("worker task rejected")
 	}
 	<-workerStarted
-	if !p.submit(func() {}) {
+	if !p.submit(nil, func() {}) {
 		t.Fatal("queue task rejected")
 	}
 
 	overflowStarted := make(chan struct{})
 	overflowRelease := make(chan struct{})
-	if !p.submit(func() {
+	if !p.submit(nil, func() {
 		close(overflowStarted)
 		<-overflowRelease
 	}) {
@@ -147,16 +147,16 @@ func TestPoolOverflowBlock(t *testing.T) {
 	release := make(chan struct{})
 	occupied := make(chan struct{})
 
-	p.submit(func() {
+	p.submit(nil, func() {
 		close(occupied)
 		<-release
 	})
 	<-occupied
-	p.submit(func() {}) // queue now full
+	p.submit(nil, func() {}) // queue now full
 
 	blocked := make(chan struct{})
 	go func() {
-		p.submit(func() {})
+		p.submit(nil, func() {})
 		close(blocked)
 	}()
 
@@ -179,7 +179,7 @@ func TestPoolOverflowBlock(t *testing.T) {
 func TestPoolSubmitAfterCloseIsRejected(t *testing.T) {
 	p := newWorkerPool(1, 1, OverflowSpawn)
 	p.close()
-	if p.submit(func() { t.Error("task ran on closed pool") }) {
+	if p.submit(nil, func() { t.Error("task ran on closed pool") }) {
 		t.Fatal("submit accepted after close")
 	}
 }

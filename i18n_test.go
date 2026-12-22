@@ -196,6 +196,14 @@ func TestI18n_NegotiateLocale(t *testing.T) {
 	}
 }
 
+func TestI18n_LowercasePreferencesDoNotAllocate(t *testing.T) {
+	bundle := newTestI18n(t, I18nConfig{})
+	const header = "de,fr;q=0.9,en;q=0.3,da;q=0.7"
+	if n := testing.AllocsPerRun(1000, func() { bundle.NegotiateLocale(header) }); n != 0 {
+		t.Errorf("uncached negotiation allocated %v times, want 0", n)
+	}
+}
+
 // Measure the bundle itself, before the middleware can memoise an answer.
 func BenchmarkI18nNegotiateLocale(b *testing.B) {
 	bundle := newTestI18n(b, I18nConfig{})

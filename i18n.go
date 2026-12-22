@@ -349,52 +349,50 @@ func (i *I18n) NegotiateLocale(acceptLanguage string) string {
 		return ""
 	}
 
-	type langQ struct {
-		tag string
-		q   float64
-	}
-	var prefs []langQ
-
-	for _, part := range strings.Split(acceptLanguage, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		tag := part
-		q := 1.0
-		if idx := strings.IndexByte(part, ';'); idx >= 0 {
-			tag = strings.TrimSpace(part[:idx])
-			q = languageWeight(part[idx+1:])
-		}
-		if tag == "" || q <= 0 {
-			continue
-		}
-		prefs = append(prefs, langQ{tag: strings.ToLower(tag), q: q})
-	}
-
-	// Stable sort keeps header order for equal q-values.
-	sort.SliceStable(prefs, func(a, b int) bool { return prefs[a].q > prefs[b].q })
-
 	// Reload replaces this map rather than mutating it. Resolve the whole
 	// header against one snapshot and return names owned by the bundle.
 	i.mu.RLock()
 	byTag := i.byTag
 	i.mu.RUnlock()
-	for _, p := range prefs {
-		if p.tag == "*" {
-			return i.def
+
+	// The first supported range at the highest weight wins. Keeping the
+	// current winner on ties preserves header order without sorting.
+	var best string
+	var bestQ float64
+	for part := range strings.SplitSeq(acceptLanguage, ",") {
+		tag, params, hasParams := strings.Cut(part, ";")
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			continue
 		}
-		if locale, ok := byTag[p.tag]; ok {
-			return locale
+		q := 1.0
+		if hasParams {
+			q = languageWeight(params)
 		}
-		// Primary subtag: "en-GB" → "en".
-		if idx := strings.IndexByte(p.tag, '-'); idx > 0 {
-			if locale, ok := byTag[p.tag[:idx]]; ok {
-				return locale
+		if q <= bestQ {
+			continue
+		}
+
+		locale := i.def
+		if tag != "*" {
+			tag = strings.ToLower(tag)
+			locale = byTag[tag]
+			if locale == "" {
+				// Primary subtag: "en-GB" → "en".
+				if idx := strings.IndexByte(tag, '-'); idx > 0 {
+					locale = byTag[tag[:idx]]
+				}
+			}
+			if locale == "" {
+				continue
 			}
 		}
+		if q == 1 {
+			return locale
+		}
+		best, bestQ = locale, q
 	}
-	return ""
+	return best
 }
 
 // ─── Context integration ──────────────────────────────────────────────────────

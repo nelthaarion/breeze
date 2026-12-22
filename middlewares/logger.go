@@ -43,7 +43,8 @@ type LoggingOptions struct {
 	// Output receives the log lines. Nil means os.Stdout, looked up on every write
 	// so a replaced os.Stdout is honoured. io.Discard turns line output off
 	// entirely — nothing is formatted — which is the way to use the middleware only
-	// for Events.
+	// for Events. A failed write or a panic from the writer is counted
+	// without changing the request's result or preventing event delivery.
 	Output io.Writer
 
 	// Buffered batches the lines in memory and writes them from a background

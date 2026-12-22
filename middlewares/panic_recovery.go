@@ -19,6 +19,8 @@ type RecoveryOptions struct {
 	// goroutine's stack. Nil means os.Stdout, looked up when the panic happens. Use
 	// io.Discard when the application reports panics some other way (a Handler, or
 	// Events and a listener) and the report on stdout would only be noise.
+	// A failed write or a panic from the writer does not replace the
+	// original panic or prevent the recovery response.
 	Output io.Writer
 
 	// Events, when non-nil, receives an events.RequestPanicked for every panic this

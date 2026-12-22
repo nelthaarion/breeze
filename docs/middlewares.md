@@ -123,8 +123,8 @@ answered "counting was off" to "did anything panic?" would be useless.
 
 ### `LoggingMiddleware()` / `LoggingMiddlewareWith(LoggingOptions)`
 
-One line per request: method, path, status, duration. Reads everything it needs
-before `Next`.
+One line per request: method, path, status, duration. The logger captures the
+request method and path before `Next` and records the result afterwards.
 
 ```
 [Breeze][2026-10-28T09:30:00Z] GET /path -> 200 (1.5ms)
@@ -137,6 +137,12 @@ before `Next`.
 | `Format` | `LogText` (default) or `LogJSON`: one escaped JSON object per line (`time`, `method`, `path`, `status`, `duration_ns`, `bytes`, and `request_id` / `error` when there are any) |
 | `Events`, `Router` | publish `events.RequestFinished` for every logged request; `Router` fills `Route` with the matched pattern. See below |
 | `SkipPaths`, `Skip` | requests that are neither logged nor published: health checks, metrics scrapes |
+
+**Output failures.** A write error, incomplete write or panic from `Output` does not
+replace the handler's response or error. The same applies when recovery writes a panic
+report: listeners and the response handler still receive the original panic. The logger
+counts failed writes, not individual lines in a buffered batch. It does not retry a
+partial write. Check `write_failures` in the logging diagnostic probe.
 
 **Events and the dashboard.** With `Events: events.Default` (or your own bus) the logger
 publishes one `RequestFinished` per request. It is built to cost almost nothing when no one

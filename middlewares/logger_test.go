@@ -69,7 +69,30 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 }
 func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
+// cleanupBufferedLogs is for serial tests and benchmarks that install
+// buffered loggers. FlushLogs drains them but leaves both the registry
+// entries and the background tickers alive across runs in the same process.
+func cleanupBufferedLogs(tb testing.TB) {
+	tb.Helper()
+	asyncLogs.Lock()
+	start := len(asyncLogs.list)
+	asyncLogs.Unlock()
+	tb.Cleanup(func() {
+		asyncLogs.Lock()
+		added := append([]*asyncLog(nil), asyncLogs.list[start:]...)
+		clear(asyncLogs.list[start:])
+		asyncLogs.list = asyncLogs.list[:start]
+		asyncLogs.Unlock()
+		// Closing waits for the last write. Never hold the registry lock
+		// while calling an output writer.
+		for _, log := range added {
+			log.close()
+		}
+	})
+}
+
 func TestAsyncLogKeepsEveryLineIntact(t *testing.T) {
+	cleanupBufferedLogs(t)
 	out := &lockedBuf{}
 	l := newAsyncLog(out, 5*time.Millisecond, 256) // tiny buffer: exercises early flush and backpressure
 	var wg sync.WaitGroup
@@ -101,6 +124,7 @@ func TestAsyncLogKeepsEveryLineIntact(t *testing.T) {
 }
 
 func TestLoggingMiddlewareOutputOption(t *testing.T) {
+	cleanupBufferedLogs(t)
 	out := &lockedBuf{}
 	for _, opts := range []LoggingOptions{{Output: out}, {Output: out, Buffered: true, FlushInterval: time.Millisecond}} {
 		out.b.Reset()

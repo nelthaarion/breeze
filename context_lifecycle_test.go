@@ -32,7 +32,7 @@ func TestWorkerPool_PanicDoesNotLeak(t *testing.T) {
 		p.Submit(func() { panic("test panic") })
 		p.Submit(func() { ran = true })
 		p.Shutdown(context.Background())
-		if !ran || p.Metrics().Panicked != 1 {
+		if !ran || p.Metrics().Panicked != 1 || p.Metrics().InFlight != 0 {
 			t.Fatalf("after panic: next task ran = %t, metrics = %+v", ran, p.Metrics())
 		}
 	})
@@ -84,11 +84,17 @@ func TestWorkerPool_CanceledShutdownStillDrains(t *testing.T) {
 		}()
 		synctest.Wait()
 
+		if got := p.Metrics().InFlight; got != 3 {
+			t.Errorf("blocked, running and queued: InFlight = %d, want 3", got)
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		p.Shutdown(ctx)
 		if err := <-blocked; err != ErrPoolClosed {
 			t.Errorf("blocked SubmitErr = %v, want ErrPoolClosed", err)
+		}
+		if got := p.Metrics().InFlight; got != 2 {
+			t.Errorf("after waking blocked submitter: InFlight = %d, want 2", got)
 		}
 		close(release)
 		synctest.Wait()
@@ -98,6 +104,47 @@ func TestWorkerPool_CanceledShutdownStillDrains(t *testing.T) {
 		// The bubble would deadlock here if the worker were left waiting
 		// on an open queue. Do not call Shutdown a second time.
 	})
+}
+
+func TestWorkerPool_InFlightCountsUnfinishedWork(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		policy  OverflowPolicy
+		wantErr error
+		want    int64
+	}{
+		{"reject", OverflowReject, ErrQueueFull, 2},
+		{"spawn", OverflowSpawn, nil, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := NewWorkerPoolWithConfig(WorkerPoolConfig{Workers: 1, QueueSize: 1, Overflow: tc.policy})
+				release := make(chan struct{})
+				hold := func() { <-release }
+				p.Submit(hold)
+				synctest.Wait()
+				p.Submit(hold)
+				if err := p.SubmitErr(hold); err != tc.wantErr {
+					t.Errorf("overflow error = %v, want %v", err, tc.wantErr)
+				}
+				if got := p.Metrics(); got.InFlight != tc.want || got.Queued != 2 || got.Submitted != 3 {
+					t.Errorf("with work held: %+v, want %d in flight, 2 queued and 3 calls", got, tc.want)
+				}
+				close(release)
+				synctest.Wait()
+				if got := p.Metrics().InFlight; got != 0 {
+					t.Errorf("idle open pool has %d tasks in flight", got)
+				}
+				p.Shutdown(context.Background())
+				if err := p.SubmitErr(hold); err != ErrPoolClosed {
+					t.Errorf("submission after shutdown = %v, want ErrPoolClosed", err)
+				}
+				if got := p.Metrics(); got.InFlight != 0 || got.Submitted != 4 || got.Queued != 2 {
+					t.Errorf("after a closed submission: %+v, want 0 in flight, 2 queued and 4 calls", got)
+				}
+			})
+		})
+	}
 }
 
 // TestContextNextNoDoubleExecution verifies that Next() cannot execute

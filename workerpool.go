@@ -406,7 +406,7 @@ type WorkerPoolMetrics struct {
 	Rejected  int64 // tasks dropped (OverflowReject only)
 	Panicked  int64 // tasks that panicked (recovered by worker)
 	Workers   int   // configured worker count
-	InFlight  int64 // tasks submitted but not yet completed
+	InFlight  int64 // submissions waiting for a slot, queued, or running (including spawned)
 }
 
 // Metrics returns a point-in-time snapshot of pool counters.
@@ -418,18 +418,15 @@ func (p *WorkerPool) Metrics() WorkerPoolMetrics {
 	if p == nil {
 		return WorkerPoolMetrics{}
 	}
-	submitted := p.submitted.Load()
-	queued := p.queued.Load()
-	spawned := p.spawned.Load()
-	rejected := p.rejected.Load()
-	panicked := p.panicked.Load()
+	// Queued and Spawned are cumulative, not completion counters. Read the
+	// reservation count directly, including while the pool drains.
 	return WorkerPoolMetrics{
-		Submitted: submitted,
-		Queued:    queued,
-		Spawned:   spawned,
-		Rejected:  rejected,
-		Panicked:  panicked,
+		Submitted: p.submitted.Load(),
+		Queued:    p.queued.Load(),
+		Spawned:   p.spawned.Load(),
+		Rejected:  p.rejected.Load(),
+		Panicked:  p.panicked.Load(),
 		Workers:   p.count,
-		InFlight:  submitted - queued - spawned - rejected,
+		InFlight:  p.state.Load() &^ poolClosedBit,
 	}
 }

@@ -2,141 +2,69 @@ package breeze
 
 import (
 	"context"
-	"runtime"
+	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 )
 
-// TestWorkerPool_NoGoroutineLeak verifies that the worker pool does not
-// leak goroutines. After Shutdown, all workers should exit.
-//
-// This is a regression test for the goroutine leak bug: the original
-// WorkerPool had no panic recovery in the exec closure, so a panicking
-// handler would crash the worker goroutine. The WaitGroup counter would
-// never be decremented (the defer Done() never ran), causing Shutdown to
-// block forever.
+// synctest also checks that every worker in the bubble exits. Counting
+// goroutines in the whole process after a sleep can miss a leaking worker.
 func TestWorkerPool_NoGoroutineLeak(t *testing.T) {
-	before := runtime.NumGoroutine()
-
-	pool := NewWorkerPool(4)
-	for i := 0; i < 100; i++ {
-		pool.Submit(func() {
-			time.Sleep(time.Millisecond)
-		})
-	}
-
-	time.Sleep(100 * time.Millisecond)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	pool.Shutdown(ctx)
-
-	time.Sleep(200 * time.Millisecond)
-
-	after := runtime.NumGoroutine()
-	leaked := after - before
-	if leaked > 1 {
-		t.Errorf("goroutine leak: before=%d, after=%d, leaked=%d", before, after, leaked)
-	}
-}
-
-// TestWorkerPool_PanicDoesNotLeak verifies that a panicking handler does
-// not leak the worker goroutine or the WaitGroup counter.
-//
-// This is the direct regression test for the crash scenario. Before the
-// fix, a panic in a handler would:
-//  1. Crash the worker goroutine (defer Done() never runs)
-//  2. Leak the WaitGroup counter
-//  3. Cause Shutdown to block forever (deadlock)
-func TestWorkerPool_PanicDoesNotLeak(t *testing.T) {
-	before := runtime.NumGoroutine()
-
-	pool := NewWorkerPool(4)
-
-	// Submit tasks that panic.
-	for i := 0; i < 10; i++ {
-		pool.Submit(func() {
-			panic("test panic")
-		})
-	}
-
-	// Give workers time to process (and recover from) the panics.
-	time.Sleep(200 * time.Millisecond)
-
-	// Shutdown should complete without deadlocking.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		pool.Shutdown(ctx)
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// good — Shutdown completed
-	case <-time.After(3 * time.Second):
-		t.Fatal("Shutdown deadlocked — panic leaked the WaitGroup counter")
-	}
-
-	time.Sleep(200 * time.Millisecond)
-
-	after := runtime.NumGoroutine()
-	leaked := after - before
-	if leaked > 1 {
-		t.Errorf("goroutine leak after panics: before=%d, after=%d, leaked=%d", before, after, leaked)
-	}
-}
-
-// TestWorkerPool_SubmitAfterShutdown verifies that Submit after Shutdown
-// does not panic (it should be a silent no-op).
-func TestWorkerPool_SubmitAfterShutdown(t *testing.T) {
-	pool := NewWorkerPool(2)
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	pool.Shutdown(ctx)
-
-	// This should NOT panic.
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("Submit after Shutdown panicked: %v", r)
+	synctest.Test(t, func(t *testing.T) {
+		p := NewEventLoopWorkerPool(4)
+		var completed atomic.Int64
+		for range 100 {
+			p.Submit(func() { completed.Add(1) })
 		}
-	}()
-
-	pool.Submit(func() {
-		t.Error("task executed after Shutdown — should be dropped")
+		p.Shutdown(context.Background())
+		if got := completed.Load(); got != 100 {
+			t.Fatalf("Shutdown returned after %d tasks, want 100", got)
+		}
 	})
 }
 
-// TestWorkerPool_SubmitDoesNotBlock verifies that Submit never blocks
-// indefinitely — it either queues the task or spawns a goroutine.
+func TestWorkerPool_PanicDoesNotLeak(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// With a single worker and no spawn fallback, the second task can
+		// run only if the first one released its slot and the worker survived.
+		p := NewWorkerPoolWithConfig(WorkerPoolConfig{Workers: 1})
+		var ran bool
+		p.Submit(func() { panic("test panic") })
+		p.Submit(func() { ran = true })
+		p.Shutdown(context.Background())
+		if !ran || p.Metrics().Panicked != 1 {
+			t.Fatalf("after panic: next task ran = %t, metrics = %+v", ran, p.Metrics())
+		}
+	})
+}
+
+func TestWorkerPool_SubmitAfterShutdown(t *testing.T) {
+	p := NewEventLoopWorkerPool(2)
+	p.Shutdown(context.Background())
+	mustNotRun := func() { t.Error("task executed after Shutdown") }
+	p.Submit(mustNotRun)
+	if err := p.SubmitErr(mustNotRun); err != ErrPoolClosed {
+		t.Fatalf("SubmitErr after Shutdown = %v, want ErrPoolClosed", err)
+	}
+}
+
 func TestWorkerPool_SubmitDoesNotBlock(t *testing.T) {
-	pool := NewWorkerPool(2) // small pool, small buffer
+	synctest.Test(t, func(t *testing.T) {
+		p := NewWorkerPoolWithConfig(WorkerPoolConfig{Workers: 1, QueueSize: 1, Overflow: OverflowSpawn})
+		defer p.Shutdown(context.Background())
+		release := make(chan struct{})
+		defer close(release)
+		p.Submit(func() { <-release })
+		synctest.Wait()     // the only worker is busy
+		p.Submit(func() {}) // fill the only queue slot
 
-	// Fill the queue with slow tasks.
-	block := make(chan struct{})
-	for i := 0; i < 50; i++ {
-		pool.Submit(func() {
-			<-block // block all workers
-		})
-	}
-
-	// Now Submit should not block — it should fall back to spawning a goroutine.
-	done := make(chan struct{})
-	go func() {
-		pool.Submit(func() {})
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// good — Submit returned
-	case <-time.After(time.Second):
-		t.Fatal("Submit blocked for >1s — should fall back to goroutine")
-	}
-
-	close(block) // unblock workers
+		ran := make(chan struct{})
+		p.Submit(func() { close(ran) })
+		<-ran // the overflow task must run before we release the worker
+		if got := p.Metrics().Spawned; got != 1 {
+			t.Fatalf("Spawned = %d, want 1", got)
+		}
+	})
 }
 
 // TestContextNextNoDoubleExecution verifies that Next() cannot execute

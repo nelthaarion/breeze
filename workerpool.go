@@ -140,17 +140,10 @@ var (
 //
 // # Shutdown state machine
 //
-// Shutdown uses a two-phase close to avoid TOCTOU races:
-//
-//  1. Close the `done` channel — wakes up any blocked Submits and causes
-//     future Submits to return ErrPoolClosed.
-//  2. Wait for all in-flight tasks to complete (wg.Wait).
-//  3. Close the `tasks` channel — workers drain remaining queued tasks
-//     and exit.
-//
-// The `done` channel is used in EVERY Submit path's select, so a closed
-// pool cannot panic on "send on closed channel" — the select always has
-// the `<-p.done` case to catch it.
+// Admission and the number of outstanding tasks share one atomic word.
+// Shutdown stops admission and wakes blocked submitters. The last reservation
+// closes the queue, so even a submitter that has not sent its task yet is safe.
+// A caller timing out stops waiting, not the drain.
 //
 // # Safety
 //
@@ -162,22 +155,13 @@ var (
 //   - Shutdown is idempotent (safe to call multiple times).
 type WorkerPool struct {
 	tasks    chan poolTask
-	wg       sync.WaitGroup
 	count    int
 	overflow OverflowPolicy
 
-	// done is closed by Shutdown to signal that no new tasks should be
-	// accepted. Every Submit path selects on done, so a closed pool's
-	// Submit never panics on "send on closed channel" — it returns
-	// ErrPoolClosed instead.
-	done chan struct{}
-
-	// doneOnce ensures close(p.done) happens exactly once.
-	doneOnce sync.Once
-
-	// tasksCloseOnce ensures close(p.tasks) happens exactly once, even
-	// if Shutdown is called multiple times with different timeouts.
-	tasksCloseOnce sync.Once
+	shutdownOnce sync.Once
+	done         chan struct{} // wakes submitters waiting for a queue slot
+	stopped      chan struct{} // closed by the last worker to exit
+	workersLeft  atomic.Int64
 
 	// Metrics for observability. All atomic for lock-free reads.
 	//
@@ -189,7 +173,13 @@ type WorkerPool struct {
 	spawned   paddedCounter
 	rejected  paddedCounter
 	panicked  paddedCounter
+
+	// The preceding counter's padding keeps state off the metrics cache lines.
+	// The sign bit stops admission; the other bits count reservations.
+	state atomic.Int64
 }
+
+const poolClosedBit int64 = -1 << 63
 
 // NewWorkerPoolWithConfig is the main constructor. It creates a pool with
 // explicit configuration. Zero-value fields use the defaults documented on
@@ -211,7 +201,9 @@ func NewWorkerPoolWithConfig(cfg WorkerPoolConfig) *WorkerPool {
 		count:    cfg.Workers,
 		overflow: cfg.Overflow,
 		done:     make(chan struct{}),
+		stopped:  make(chan struct{}),
 	}
+	p.workersLeft.Store(int64(cfg.Workers))
 	for i := 0; i < cfg.Workers; i++ {
 		go p.worker()
 	}
@@ -264,18 +256,43 @@ func NewWorkerPool(concurrency int) *WorkerPool {
 // does not allocate a closure on every call. The worker exits when the
 // channel is closed and drained.
 func (p *WorkerPool) worker() {
+	defer func() {
+		if p.workersLeft.Add(-1) == 0 {
+			close(p.stopped)
+		}
+	}()
 	for task := range p.tasks {
 		p.runTask(task)
 	}
 }
 
-// runTask executes a single task with panic recovery.
-//
-// The WaitGroup Done is deferred FIRST so it always runs, even if the
-// recover re-panics. Shared between the worker loop (queued tasks) and
-// the spawn path (OverflowSpawn fallback).
+// reserve pins the queue before a submitter can send. Either this increment
+// wins and Shutdown sees the reservation, or Shutdown sets the sign bit and
+// the submitter never touches the channel.
+func (p *WorkerPool) reserve() bool {
+	for {
+		n := p.state.Load()
+		if n < 0 {
+			return false
+		}
+		if p.state.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+// release pairs with reserve on both task completion and failed dispatch.
+// Only one transition can reach closed with zero reservations: either this
+// decrement or Shutdown setting the sign bit on an already idle pool.
+func (p *WorkerPool) release() {
+	if p.state.Add(-1) == poolClosedBit {
+		close(p.tasks)
+	}
+}
+
+// runTask releases the reservation even on panic, for queued and spawned work.
 func (p *WorkerPool) runTask(task poolTask) {
-	defer p.wg.Done()
+	defer p.release()
 	defer func() {
 		if r := recover(); r != nil {
 			p.panicked.Add(1)
@@ -323,113 +340,61 @@ func (p *WorkerPool) SubmitTask(t PoolTask) error {
 	return p.submit(poolTask{run: t})
 }
 
-// submit is the shared implementation for Submit and SubmitErr.
-//
-// The `done` channel is checked on EVERY path via select, so a closed
-// pool's Submit never panics on "send on closed channel". This eliminates
-// the TOCTOU race that existed in the pre-audit version (where closed was
-// an atomic.Bool checked before the send, leaving a window between the
-// check and the send).
+// submit transfers the reservation to runTask on success. A blocked submit
+// holds a reservation, not a lock: Shutdown can always wake it via done.
 func (p *WorkerPool) submit(task poolTask) error {
 	p.submitted.Add(1)
-
-	// Fast path: if done is already closed, reject immediately without
-	// touching the WaitGroup or the channel.
-	select {
-	case <-p.done:
+	if !p.reserve() {
 		return ErrPoolClosed
-	default:
 	}
 
-	// The WaitGroup Add MUST happen before the task is dispatched so that
-	// Shutdown's wg.Wait sees all in-flight tasks. If the pool shuts down
-	// between the done-check above and the send below, the select's
-	// <-p.done case will fire and we decrement the Add before returning.
-	p.wg.Add(1)
-
 	switch p.overflow {
-	case OverflowBlock:
-		select {
-		case p.tasks <- task:
-			p.queued.Add(1)
-		case <-p.done:
-			p.wg.Done()
-			return ErrPoolClosed
-		}
-
 	case OverflowReject:
 		select {
 		case p.tasks <- task:
-			p.queued.Add(1)
 		default:
-			p.wg.Done()
 			p.rejected.Add(1)
+			p.release()
 			return ErrQueueFull
 		}
-
 	case OverflowSpawn:
 		select {
 		case p.tasks <- task:
-			p.queued.Add(1)
 		default:
 			p.spawned.Add(1)
 			go p.runTask(task)
+			return nil
 		}
-
-	default:
-		// Unknown policy — fall back to Block (safest).
+	default: // OverflowBlock and unknown policies
 		select {
 		case p.tasks <- task:
-			p.queued.Add(1)
 		case <-p.done:
-			p.wg.Done()
+			p.release()
 			return ErrPoolClosed
 		}
 	}
-
+	p.queued.Add(1)
 	return nil
 }
 
-// Shutdown waits for all in-flight tasks to complete or for ctx to expire.
+// Shutdown stops admission, then waits for outstanding work and workers to
+// finish or for ctx to expire. A submission already in progress may still
+// succeed; a submitter waiting for space is woken when shutdown begins.
 //
-// Shutdown is idempotent — calling it multiple times is safe.
-//
-// After Shutdown returns:
-//   - The `done` channel is closed (future Submits return ErrPoolClosed).
-//   - All worker goroutines have exited (if ctx did not expire first).
-//   - The tasks channel is closed (if ctx did not expire first).
-//
-// If ctx expires before all in-flight tasks complete, the pool is left
-// in a "draining" state: `done` is closed (no new tasks accepted), but
-// workers stay alive to process in-flight tasks. The pool's resources
-// are not freed until all tasks finish and the channel is eventually
-// closed (by a subsequent Shutdown call with a longer timeout, or by
-// process exit).
+// Expiring ctx only ends this caller's wait. The pool finishes draining and
+// releases its workers without a second call. Concurrent and repeated calls
+// to Shutdown wait for the same drain.
 func (p *WorkerPool) Shutdown(ctx context.Context) {
-	// Phase 1: close `done` to reject new Submits. Idempotent via Once.
-	p.doneOnce.Do(func() {
+	p.shutdownOnce.Do(func() {
+		previous := p.state.Or(poolClosedBit)
 		close(p.done)
-	})
-
-	// Phase 2: wait for all in-flight tasks to complete.
-	done := make(chan struct{})
-	go func() {
-		p.wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// All in-flight tasks completed. Safe to close the tasks channel.
-		// Workers will drain any remaining queued tasks and exit.
-		// Protected by tasksCloseOnce — safe across multiple Shutdown calls.
-		p.tasksCloseOnce.Do(func() {
+		if previous == 0 {
 			close(p.tasks)
-		})
+		}
+	})
+	select {
+	case <-p.stopped:
 	case <-ctx.Done():
-		// Timeout — leave workers running to drain in-flight tasks.
-		// A subsequent Shutdown call with a longer timeout can finish
-		// the close.
 	}
 }
 
@@ -441,7 +406,7 @@ type WorkerPoolMetrics struct {
 	Rejected  int64 // tasks dropped (OverflowReject only)
 	Panicked  int64 // tasks that panicked (recovered by worker)
 	Workers   int   // configured worker count
-	InFlight  int64 // tasks submitted but not yet completed
+	InFlight  int64 // submissions waiting for a slot, queued, or running (including spawned)
 }
 
 // Metrics returns a point-in-time snapshot of pool counters.
@@ -453,18 +418,15 @@ func (p *WorkerPool) Metrics() WorkerPoolMetrics {
 	if p == nil {
 		return WorkerPoolMetrics{}
 	}
-	submitted := p.submitted.Load()
-	queued := p.queued.Load()
-	spawned := p.spawned.Load()
-	rejected := p.rejected.Load()
-	panicked := p.panicked.Load()
+	// Queued and Spawned are cumulative, not completion counters. Read the
+	// reservation count directly, including while the pool drains.
 	return WorkerPoolMetrics{
-		Submitted: submitted,
-		Queued:    queued,
-		Spawned:   spawned,
-		Rejected:  rejected,
-		Panicked:  panicked,
+		Submitted: p.submitted.Load(),
+		Queued:    p.queued.Load(),
+		Spawned:   p.spawned.Load(),
+		Rejected:  p.rejected.Load(),
+		Panicked:  p.panicked.Load(),
 		Workers:   p.count,
-		InFlight:  submitted - queued - spawned - rejected,
+		InFlight:  p.state.Load() &^ poolClosedBit,
 	}
 }

@@ -3,7 +3,6 @@ package middleware
 import (
 	"fmt"
 	"io"
-	"os"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -20,6 +19,8 @@ type RecoveryOptions struct {
 	// goroutine's stack. Nil means os.Stdout, looked up when the panic happens. Use
 	// io.Discard when the application reports panics some other way (a Handler, or
 	// Events and a listener) and the report on stdout would only be noise.
+	// A failed write or a panic from the writer does not replace the
+	// original panic or prevent the recovery response.
 	Output io.Writer
 
 	// Events, when non-nil, receives an events.RequestPanicked for every panic this
@@ -106,13 +107,7 @@ func (rc *recoverer) report(value string, stack []byte) {
 	b = append(b, stack...)
 	b = append(b, '\n')
 
-	w := rc.out
-	if w == nil {
-		w = os.Stdout
-	}
-	if _, err := w.Write(b); err != nil {
-		logWriteFailures.Add(1)
-	}
+	writeLogOutput(rc.out, b)
 }
 
 // publish emits events.RequestPanicked if anything would receive it. A listener's own

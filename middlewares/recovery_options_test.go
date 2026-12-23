@@ -110,6 +110,28 @@ func TestRecoveryPublishesRequestPanicked(t *testing.T) {
 	}
 }
 
+func TestRecoveryKeepsOriginalPanicWhenOutputPanics(t *testing.T) {
+	before := logWriteFailures.Load()
+	t.Cleanup(func() { logWriteFailures.Store(before) })
+	bus := events.New()
+	var panics []events.RequestPanicked
+	events.OnBus(bus, events.RequestPanicked{}, func(_ *events.Context, e events.RequestPanicked) error {
+		panics = append(panics, e)
+		return nil
+	})
+	mw := RecoveryMiddlewareWith(RecoveryOptions{Output: failingWriter{panics: true}, Events: bus})
+	ctx, err := serve(mw, breeze.GET, "/boom", nil, panicker("original"))
+	if err != nil || ctx.Res == nil || ctx.Res.Status != 500 || string(ctx.Res.Body) != "Internal Server Error" {
+		t.Fatalf("lost recovery response: err=%v res=%+v", err, ctx.Res)
+	}
+	if len(panics) != 1 || panics[0].Value != "original" || len(panics[0].Stack) == 0 {
+		t.Fatalf("RequestPanicked after writer panic: %+v", panics)
+	}
+	if got := logWriteFailures.Load(); got != before+1 {
+		t.Fatalf("write failures = %d, want %d", got, before+1)
+	}
+}
+
 func TestRecoverySurvivesAPanickingListener(t *testing.T) {
 	bus := events.New()
 	events.OnBus(bus, events.RequestPanicked{}, func(*events.Context, events.RequestPanicked) error {
@@ -119,6 +141,50 @@ func TestRecoverySurvivesAPanickingListener(t *testing.T) {
 	ctx, err := serve(mw, breeze.GET, "/x", nil, panicker("original"))
 	if err != nil || ctx.Res == nil || ctx.Res.Status != 500 {
 		t.Fatalf("the original panic was not answered with a 500: err=%v res=%+v", err, ctx.Res)
+	}
+}
+
+func TestRecoveryAndLoggingWithBrokenOutputInEitherOrder(t *testing.T) {
+	// With recovery outside, logging must let the handler panic through.
+	// With logging outside, it writes the custom response after recovery.
+	out := failingWriter{panics: true}
+	for _, tc := range []struct {
+		name           string
+		loggingOutside bool
+		failedWrites   uint64
+	}{
+		{"recovery first", false, 1},
+		{"logging first", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := logWriteFailures.Load()
+			t.Cleanup(func() { logWriteFailures.Store(before) })
+			var seen any
+			recovery := RecoveryMiddlewareWith(RecoveryOptions{
+				Output: out,
+				Handler: func(ctx *breeze.Context, value any, stack []byte) {
+					seen = value
+					ctx.Status(503)
+					_ = ctx.WriteString("unavailable")
+				},
+			})
+			logger := LoggingMiddlewareWith(LoggingOptions{Output: out})
+			chain := []breeze.HandlerFunc{recovery, logger}
+			if tc.loggingOutside {
+				chain[0], chain[1] = logger, recovery
+			}
+			ctx := breeze.NewContext(breeze.GET, "/status")
+			ctx.SetMiddlewareChain(chain, panicker("handler failed"))
+			if err := ctx.Next(); err != nil {
+				t.Fatal(err)
+			}
+			if seen != "handler failed" || ctx.Res == nil || ctx.Res.Status != 503 || string(ctx.Res.Body) != "unavailable" {
+				t.Fatalf("recovered %v, response %+v", seen, ctx.Res)
+			}
+			if got := logWriteFailures.Load() - before; got != tc.failedWrites {
+				t.Errorf("failed writes = %d, want %d", got, tc.failedWrites)
+			}
+		})
 	}
 }
 

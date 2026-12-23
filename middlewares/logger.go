@@ -43,7 +43,8 @@ type LoggingOptions struct {
 	// Output receives the log lines. Nil means os.Stdout, looked up on every write
 	// so a replaced os.Stdout is honoured. io.Discard turns line output off
 	// entirely — nothing is formatted — which is the way to use the middleware only
-	// for Events.
+	// for Events. A failed write or a panic from the writer is counted
+	// without changing the request's result or preventing event delivery.
 	Output io.Writer
 
 	// Buffered batches the lines in memory and writes them from a background
@@ -239,13 +240,7 @@ func (l *requestLogger) writeLine(ctx *breeze.Context, start time.Time, method b
 	// buffer, not the stack.
 	ll := logLinePool.Get().(*logLine)
 	line := l.appendLine(ll.b[:0], ctx, start, method, path, status, size, d, err)
-	w := l.out
-	if w == nil {
-		w = os.Stdout
-	}
-	if _, werr := w.Write(line); werr != nil {
-		logWriteFailures.Add(1)
-	}
+	writeLogOutput(l.out, line)
 	if cap(line) <= logLineKeep {
 		ll.b = line[:0]
 		logLinePool.Put(ll)
@@ -309,9 +304,27 @@ var logLinePool = sync.Pool{New: func() any { return &logLine{b: make([]byte, 0,
 // memory for the life of the process.
 const logLineKeep = 4 << 10
 
-// logWriteFailures counts lines whose write returned an error or panicked, for the
-// diagnostics report: a logger that fails silently is indistinguishable from one that
-// has nothing to say.
+// writeLogOutput guards only the destination write, never the handler
+// or the middleware chain. A broken writer must not prevent publication
+// of the request event or escape a background flush.
+func writeLogOutput(w io.Writer, data []byte) {
+	if w == nil {
+		w = os.Stdout
+	}
+	defer func() {
+		if recover() != nil {
+			logWriteFailures.Add(1)
+		}
+	}()
+	// Do not retry a partial write; a destination may already have
+	// committed part of the line or batch.
+	if n, err := w.Write(data); err != nil || n != len(data) {
+		logWriteFailures.Add(1)
+	}
+}
+
+// logWriteFailures counts failed writes, not lines: one buffered batch
+// and one panic report each reach the destination in a single call.
 var logWriteFailures atomic.Uint64
 
 // loggingFacts is what the diagnostics report says about the configured logger.
@@ -571,31 +584,12 @@ func (l *asyncLog) flush() {
 	l.buf = l.spare[:0]
 	l.mu.Unlock()
 	if len(b) > 0 {
-		l.writeOut(b)
+		writeLogOutput(l.out, b)
 	}
 	if cap(b) > 2*l.hard {
 		b = nil // a burst well past the backpressure limit grew it; do not keep the memory
 	}
 	l.spare = b[:0]
-}
-
-// writeOut hands one batch to the output. It runs on the background goroutine (or on
-// the request that applied backpressure), where a panic from a misbehaving writer would
-// take down the process or the request; the batch is counted as failed instead, which
-// the diagnostics report shows.
-func (l *asyncLog) writeOut(b []byte) {
-	defer func() {
-		if recover() != nil {
-			logWriteFailures.Add(1)
-		}
-	}()
-	w := l.out
-	if w == nil {
-		w = os.Stdout
-	}
-	if _, err := w.Write(b); err != nil {
-		logWriteFailures.Add(1)
-	}
 }
 
 func (l *asyncLog) close() {
